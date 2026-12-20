@@ -21,7 +21,7 @@
       ],
       "predeploy": [
         "npm run build:shared",
-        "npm run build --workspace=@dishsense/functions"
+        "npm run build:functions"
       ]
     }
   ],
