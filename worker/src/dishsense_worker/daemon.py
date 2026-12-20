@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import logging.handlers
 import platform
 import socket
 import tempfile
@@ -231,7 +232,7 @@ def run_batch(
 
     queued_docs = list(
         db.collection_group("entries")
-        .where("status", "==", "queued")
+        .where(filter=firestore.FieldFilter("status", "==", "queued"))
         .order_by("forceProcess", direction=firestore.Query.DESCENDING)
         .order_by("createdAtUtc")
         .limit(20)
@@ -352,15 +353,29 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)sZ %(levelname)s %(name)s: %(message)s",
-    )
-    logging.Formatter.converter = time.gmtime
     base_cfg = WorkerConfig.from_env()
     config = WorkerConfig(
         **{**base_cfg.__dict__, "ignore_game_guard": bool(args.ignore_game_guard)}
     )
+
+    log_dir = Path(config.cache_db_path).parent
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / "worker.log"
+    formatter = logging.Formatter("%(asctime)sZ %(levelname)s %(name)s: %(message)s")
+    formatter.converter = time.gmtime
+    file_handler = logging.handlers.RotatingFileHandler(
+        log_file, maxBytes=1_000_000, backupCount=2, encoding="utf-8"
+    )
+    file_handler.setFormatter(formatter)
+    stream_handler = logging.StreamHandler()
+    stream_handler.setFormatter(formatter)
+
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    root_logger.handlers = [file_handler, stream_handler]
+    # Prevent HTTP client INFO logs from printing external query URLs or tokens
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     if args.once or args.dry_run:
         run_batch(config, force=args.force, dry_run=args.dry_run)

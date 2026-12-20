@@ -6,8 +6,10 @@ import {
   type MobileAdminAction,
   type MobileAdminOverview,
 } from "../../src/lib/governance";
+import { useMobileTheme } from "../../src/lib/mobileThemeContext";
 
 export default function AdminScreen() {
+  const { colors } = useMobileTheme();
   const [overview, setOverview] = useState<MobileAdminOverview | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -38,28 +40,53 @@ export default function AdminScreen() {
     0;
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <View style={styles.privacyCard}>
-        <Text style={styles.privacyTitle}>Strict Zero-Knowledge Privacy</Text>
-        <Text style={styles.sub}>
-          Admins manage enrollment, roles, and account moderation only. Admins cannot view any
-          user&apos;s meals, water logs, photos, or nutrition goals without an explicit Share Link.
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.canvas }]}
+      contentContainerStyle={styles.content}
+    >
+      <View
+        style={[
+          styles.privacyCard,
+          { backgroundColor: colors.skySoft, borderColor: colors.sky },
+        ]}
+      >
+        <Text style={[styles.privacyTitle, { color: colors.skyText }]}>
+          Privacy protection enforced
+        </Text>
+        <Text style={[styles.sub, { color: colors.textSecondary }]}>
+          Admins can approve, disable, ban, or delete accounts, but cannot view any user&apos;s
+          meals, water logs, photos, or goals without an explicit Share Link.
         </Text>
       </View>
 
-      {msg && <Text style={styles.msg}>{msg}</Text>}
+      {msg && (
+        <View style={[styles.msgBox, { backgroundColor: colors.tealSoft }]}>
+          <Text style={[styles.msg, { color: colors.tealText }]}>{msg}</Text>
+        </View>
+      )}
 
       {overview && (
         <>
-          <View style={styles.card}>
-            <Text style={styles.heading}>Enrollment Mode</Text>
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.heading, { color: colors.textPrimary }]}>Sign-Up Access</Text>
             <View style={styles.row}>
               {(["invite_only", "open"] as EnrollmentMode[]).map((mode) => {
                 const selected = overview.enrollment.enrollmentMode === mode;
                 return (
                   <Pressable
                     key={mode}
-                    style={[styles.toggleBtn, selected && styles.toggleBtnActive]}
+                    style={[
+                      styles.toggleBtn,
+                      {
+                        borderColor: selected ? colors.teal : colors.border,
+                        backgroundColor: selected ? colors.tealSoft : colors.surfaceMuted,
+                      },
+                    ]}
                     onPress={() =>
                       void act(
                         { action: "set_enrollment_mode", enrollmentMode: mode },
@@ -67,8 +94,13 @@ export default function AdminScreen() {
                       )
                     }
                   >
-                    <Text style={styles.btnText}>
-                      {mode === "invite_only" ? "Invite-Only" : "Open"}
+                    <Text
+                      style={[
+                        styles.btnText,
+                        { color: selected ? colors.tealText : colors.textPrimary },
+                      ]}
+                    >
+                      {mode === "invite_only" ? "Invite-Only" : "Open Enrollment"}
                     </Text>
                   </Pressable>
                 );
@@ -76,22 +108,57 @@ export default function AdminScreen() {
             </View>
           </View>
 
-          <View style={styles.card}>
-            <Text style={styles.heading}>Accounts ({overview.accounts.length})</Text>
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.heading, { color: colors.textPrimary }]}>
+              Accounts ({overview.accounts.length})
+            </Text>
             {overview.accounts.map((acc: AccountDirectoryEntry) => {
               const lastAdmin =
                 acc.role === "admin" &&
                 acc.accountStatus === "approved" &&
                 activeAdminCount <= 1;
+              const statusBg =
+                acc.accountStatus === "approved"
+                  ? colors.tealSoft
+                  : acc.accountStatus === "pending_approval"
+                    ? colors.amberSoft
+                    : colors.roseSoft;
+              const statusText =
+                acc.accountStatus === "approved"
+                  ? colors.tealText
+                  : acc.accountStatus === "pending_approval"
+                    ? colors.amberText
+                    : colors.roseText;
               return (
-                <View key={acc.uid} style={styles.accRow}>
-                  <Text style={styles.accName}>
-                    {acc.displayName || acc.email || acc.uid} ({acc.role} · {acc.accountStatus})
+                <View
+                  key={acc.uid}
+                  style={[
+                    styles.accRow,
+                    { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+                  ]}
+                >
+                  <View style={styles.accHeader}>
+                    <Text style={[styles.accName, { color: colors.textPrimary }]}>
+                      {acc.displayName || acc.email || acc.uid}
+                    </Text>
+                    <View style={[styles.badge, { backgroundColor: statusBg }]}>
+                      <Text style={[styles.badgeText, { color: statusText }]}>
+                        {acc.accountStatus.replace("_", " ")}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.roleMeta, { color: colors.textMuted }]}>
+                    Role: {acc.role.toUpperCase()}
                   </Text>
                   <View style={styles.actionsWrap}>
                     {acc.accountStatus !== "approved" && (
                       <Pressable
-                        style={styles.approveBtn}
+                        style={[styles.approveBtn, { backgroundColor: colors.teal }]}
                         onPress={() =>
                           void act(
                             { action: "approve_account", targetUid: acc.uid },
@@ -99,11 +166,15 @@ export default function AdminScreen() {
                           )
                         }
                       >
-                        <Text style={styles.btnText}>Approve</Text>
+                        <Text style={styles.whiteBtnText}>Approve</Text>
                       </Pressable>
                     )}
                     <Pressable
-                      style={[styles.smallBtn, acc.role === "admin" && lastAdmin && { opacity: 0.4 }]}
+                      style={[
+                        styles.smallBtn,
+                        { backgroundColor: colors.surface, borderColor: colors.border },
+                        acc.role === "admin" && lastAdmin && { opacity: 0.4 },
+                      ]}
                       disabled={acc.role === "admin" && lastAdmin}
                       onPress={() =>
                         void act(
@@ -116,13 +187,17 @@ export default function AdminScreen() {
                         )
                       }
                     >
-                      <Text style={styles.btnText}>
+                      <Text style={[styles.btnText, { color: colors.textPrimary }]}>
                         {acc.role === "admin" ? "Make Member" : "Make Admin"}
                       </Text>
                     </Pressable>
                     {acc.accountStatus === "approved" && (
                       <Pressable
-                        style={[styles.smallBtn, lastAdmin && { opacity: 0.4 }]}
+                        style={[
+                          styles.smallBtn,
+                          { backgroundColor: colors.surface, borderColor: colors.border },
+                          lastAdmin && { opacity: 0.4 },
+                        ]}
                         disabled={lastAdmin}
                         onPress={() =>
                           void act(
@@ -131,12 +206,16 @@ export default function AdminScreen() {
                           )
                         }
                       >
-                        <Text style={styles.btnText}>Disable</Text>
+                        <Text style={[styles.btnText, { color: colors.textPrimary }]}>Disable</Text>
                       </Pressable>
                     )}
                     {acc.accountStatus !== "banned" && (
                       <Pressable
-                        style={[styles.banBtn, lastAdmin && { opacity: 0.4 }]}
+                        style={[
+                          styles.smallBtn,
+                          { backgroundColor: colors.roseSoft, borderColor: colors.roseBorder },
+                          lastAdmin && { opacity: 0.4 },
+                        ]}
                         disabled={lastAdmin}
                         onPress={() =>
                           void act(
@@ -145,12 +224,13 @@ export default function AdminScreen() {
                           )
                         }
                       >
-                        <Text style={styles.btnText}>Ban</Text>
+                        <Text style={[styles.btnText, { color: colors.roseText }]}>Ban</Text>
                       </Pressable>
                     )}
                     <Pressable
                       style={[
                         styles.banBtn,
+                        { backgroundColor: colors.rose },
                         lastAdmin && overview.accounts.length > 1 && { opacity: 0.4 },
                       ]}
                       disabled={lastAdmin && overview.accounts.length > 1}
@@ -161,7 +241,7 @@ export default function AdminScreen() {
                         )
                       }
                     >
-                      <Text style={styles.btnText}>Delete</Text>
+                      <Text style={styles.whiteBtnText}>Delete</Text>
                     </Pressable>
                   </View>
                 </View>
@@ -175,50 +255,48 @@ export default function AdminScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#020617" },
-  content: { padding: 16, gap: 12 },
+  container: { flex: 1 },
+  content: { padding: 16, gap: 14, paddingBottom: 28 },
   privacyCard: {
-    borderRadius: 14,
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: "#0284c7",
-    backgroundColor: "rgba(12,74,110,0.25)",
-    padding: 12,
+    padding: 14,
     gap: 4,
   },
-  privacyTitle: { color: "#e0f2fe", fontWeight: "700", fontSize: 13 },
-  sub: { color: "#cbd5e1", fontSize: 11 },
+  privacyTitle: { fontWeight: "700", fontSize: 13 },
+  sub: { fontSize: 12, lineHeight: 17 },
+  msgBox: { borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8 },
+  msg: { fontSize: 12, fontWeight: "600", textAlign: "center" },
   card: {
-    borderRadius: 16,
+    borderRadius: 22,
     borderWidth: 1,
-    borderColor: "#1e293b",
-    backgroundColor: "#0f172a",
-    padding: 14,
-    gap: 10,
+    padding: 16,
+    gap: 12,
   },
-  heading: { color: "#f8fafc", fontSize: 15, fontWeight: "700" },
+  heading: { fontSize: 16, fontWeight: "700" },
   row: { flexDirection: "row", gap: 8 },
   toggleBtn: {
     flex: 1,
-    borderRadius: 10,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: "#334155",
-    paddingVertical: 10,
+    paddingVertical: 12,
     alignItems: "center",
   },
-  toggleBtnActive: { borderColor: "#10b981", backgroundColor: "rgba(16,185,129,0.2)" },
   accRow: {
-    borderRadius: 12,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: "#1e293b",
-    backgroundColor: "#020617",
-    padding: 10,
+    padding: 12,
     gap: 8,
   },
-  accName: { color: "#f8fafc", fontSize: 12, fontWeight: "600" },
+  accHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
+  accName: { fontSize: 13, fontWeight: "700", flex: 1 },
+  badge: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
+  badgeText: { fontSize: 10, fontWeight: "700", textTransform: "capitalize" },
+  roleMeta: { fontSize: 11 },
   actionsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  approveBtn: { backgroundColor: "#059669", borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
-  smallBtn: { borderWidth: 1, borderColor: "#475569", borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
-  banBtn: { backgroundColor: "#be123c", borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
-  btnText: { color: "#ffffff", fontSize: 11, fontWeight: "600" },
-  msg: { color: "#6ee7b7", fontSize: 12, textAlign: "center" },
+  approveBtn: { borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
+  smallBtn: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6 },
+  banBtn: { borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
+  btnText: { fontSize: 11, fontWeight: "600" },
+  whiteBtnText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
 });

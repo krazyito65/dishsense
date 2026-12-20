@@ -14,6 +14,11 @@ import {
   canUserAccessLogs,
   isApprovedAdmin,
 } from "../src/lib/governanceRules.js";
+import {
+  DEFAULT_MOBILE_THEME,
+  MOBILE_THEME_PALETTES,
+  toggleMobileTheme,
+} from "../src/lib/mobileTheme.js";
 
 describe("Mobile Payload & Media Helpers", () => {
   it("builds valid UTC-stamped queued meals", () => {
@@ -101,5 +106,13 @@ describe("Mobile Payload & Media Helpers", () => {
     const patch = buildDisclaimerAcceptancePatch("2026-12-19T23:05:00.000Z");
     expect(hasAcceptedCurrentDisclaimer(patch)).toBe(true);
     expect(patch.disclaimerAcceptedAtUtc.endsWith("Z")).toBe(true);
+  });
+
+  it("defaults mobile theme strictly to warm light mode and toggles to warm dark mode", () => {
+    expect(DEFAULT_MOBILE_THEME).toBe("light");
+    expect(MOBILE_THEME_PALETTES.light.canvas).toBe("#FAF8F5");
+    expect(MOBILE_THEME_PALETTES.dark.canvas).toBe("#141210");
+    expect(toggleMobileTheme("light")).toBe("dark");
+    expect(toggleMobileTheme("dark")).toBe("light");
   });
 });

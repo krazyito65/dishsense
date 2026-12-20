@@ -203,7 +203,8 @@ def search_usda_foods(
     try:
         resp = http.get(
             "https://api.nal.usda.gov/fdc/v1/foods/search",
-            params={"api_key": api_key, "query": query, "pageSize": page_size},
+            headers={"X-Api-Key": api_key},
+            params={"query": query, "pageSize": page_size},
         )
         if resp.status_code != 200:
             return []

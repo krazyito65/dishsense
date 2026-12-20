@@ -7,6 +7,7 @@ import {
   MOBILE_DISCLAIMER_STORAGE_KEY,
   MobileDisclaimerGate,
 } from "../src/components/MobileDisclaimerGate";
+import { MobileThemeProvider, useMobileTheme } from "../src/lib/mobileThemeContext";
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -18,8 +19,9 @@ Notifications.setNotificationHandler({
   }),
 });
 
-export default function RootLayout() {
+function RootNavigator() {
   const router = useRouter();
+  const { colors } = useMobileTheme();
   const [disclaimerChecked, setDisclaimerChecked] = useState(false);
   const [accepted, setAccepted] = useState(false);
 
@@ -55,13 +57,22 @@ export default function RootLayout() {
   return (
     <Stack
       screenOptions={{
-        headerStyle: { backgroundColor: "#020617" },
-        headerTintColor: "#f8fafc",
-        contentStyle: { backgroundColor: "#020617" },
+        headerStyle: { backgroundColor: colors.surface },
+        headerTintColor: colors.textPrimary,
+        headerShadowVisible: false,
+        contentStyle: { backgroundColor: colors.canvas },
       }}
     >
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-      <Stack.Screen name="clarify/[id]" options={{ title: "Clarify & Edit Meal" }} />
+      <Stack.Screen name="clarify/[id]" options={{ title: "Quick Question" }} />
     </Stack>
+  );
+}
+
+export default function RootLayout() {
+  return (
+    <MobileThemeProvider>
+      <RootNavigator />
+    </MobileThemeProvider>
   );
 }

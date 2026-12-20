@@ -394,3 +394,47 @@ def test_get_user_account_access_restricts_force_process_to_approved_admins() ->
     assert _get_user_account_access(db, "u-pending-admin") == (False, False)
     assert _get_user_account_access(db, "u-disabled-admin") == (False, False)
     assert _get_user_account_access(db, "u-banned-admin") == (False, False)
+
+
+def test_usda_search_sends_api_key_in_header_not_query(tmp_path: Path) -> None:
+    from dishsense_worker.nutrition_grounding import search_usda_foods
+
+    seen_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "foods": [
+                    {
+                        "fdcId": 12345,
+                        "description": "Orange Chicken",
+                        "brandOwner": "Sample Express",
+                        "servingSize": 160,
+                        "servingSizeUnit": "g",
+                        "foodNutrients": [
+                            {"nutrientName": "Energy", "value": 490},
+                            {"nutrientName": "Protein", "value": 25},
+                            {"nutrientName": "Carbohydrate, by difference", "value": 51},
+                            {"nutrientName": "Sodium, Na", "value": 820},
+                        ],
+                    }
+                ]
+            },
+        )
+
+    cache = NutritionCache(tmp_path / "usda_cache.sqlite")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        first = search_usda_foods(
+            "Orange Chicken", "secret-key", cache=cache, client=client
+        )
+        second = search_usda_foods(
+            "Orange Chicken", "secret-key", cache=cache, client=client
+        )
+
+    assert len(first) == 1 and first[0].name == "Orange Chicken"
+    assert len(second) == 1 and len(seen_requests) == 1
+    assert seen_requests[0].headers.get("x-api-key") == "secret-key"
+    assert "api_key" not in str(seen_requests[0].url)
+    assert "secret-key" not in str(seen_requests[0].url)

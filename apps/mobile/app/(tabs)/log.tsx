@@ -21,8 +21,10 @@ import { isMobileFirebaseConfigured } from "../../src/lib/firebaseMobile";
 import { bootstrapMobileAccount } from "../../src/lib/governance";
 import { canForceProcessMeal } from "../../src/lib/governanceRules";
 import { submitMobileMealEntry } from "../../src/lib/mobileClient";
+import { useMobileTheme } from "../../src/lib/mobileThemeContext";
 
 export default function LogMealScreen() {
+  const { colors } = useMobileTheme();
   const [text, setText] = useState("");
   const [restaurant, setRestaurant] = useState("");
   const [mealSlot, setMealSlot] = useState<MealSlot>("lunch");
@@ -82,7 +84,7 @@ export default function LogMealScreen() {
       setRecording(false);
       if (audioRecorder.uri) {
         setAudioUri(audioRecorder.uri);
-        setFeedback("Voice memo attached for local Whisper transcription.");
+        setFeedback("Voice memo attached for local transcription.");
       }
       return;
     }
@@ -105,7 +107,7 @@ export default function LogMealScreen() {
     const result = await ImagePicker.launchCameraAsync({ quality: 0.9 });
     if (!result.canceled && result.assets[0]?.uri) {
       setPhotoUris((prev) => [...prev, result.assets[0]!.uri].slice(0, 4));
-      setFeedback("Meal photo attached (compressed to <=1280px JPEG on upload).");
+      setFeedback("Meal photo attached.");
     }
   };
 
@@ -139,81 +141,185 @@ export default function LogMealScreen() {
     setBarcodes([]);
     setPhotoUris([]);
     setAudioUri(undefined);
-    setFeedback(`Queued entry ${entry.id.slice(0, 8)} (${entry.loggedAtUtc})`);
+    setFeedback(
+      forceProcess && canForceProcess
+        ? `Saved meal (${entry.id.slice(0, 8)}) for immediate analysis.`
+        : `Saved meal (${entry.id.slice(0, 8)}) — analyzes when PC is idle.`,
+    );
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.title}>Capture Meal</Text>
-      <View style={styles.slotRow}>
-        {(["breakfast", "lunch", "dinner", "snack"] as MealSlot[]).map((slot) => (
-          <Pressable
-            key={slot}
-            style={[styles.slotChip, mealSlot === slot && styles.slotChipActive]}
-            onPress={() => setMealSlot(slot)}
-          >
-            <Text style={styles.slotText}>{slot}</Text>
-          </Pressable>
-        ))}
-      </View>
-
-      <TextInput
-        multiline
-        value={text}
-        onChangeText={setText}
-        placeholder='Speak or type: "Orange chicken and half chow mein"'
-        placeholderTextColor="#64748b"
-        style={styles.textArea}
-      />
-
-      <TextInput
-        value={restaurant}
-        onChangeText={setRestaurant}
-        placeholder="Restaurant / brand (optional)"
-        placeholderTextColor="#64748b"
-        style={styles.input}
-      />
-
-      <View style={styles.actionGrid}>
-        <Pressable style={styles.toolBtn} onPress={() => void toggleLiveSpeech()}>
-          <Text style={styles.toolBtnText}>{listening ? "Stop Dictation" : "Live Voice-to-Text"}</Text>
-        </Pressable>
-        <Pressable style={styles.toolBtn} onPress={() => void toggleVoiceMemo()}>
-          <Text style={styles.toolBtnText}>{recording ? "Stop Voice Memo" : "Record Voice Memo"}</Text>
-        </Pressable>
-        <Pressable style={styles.toolBtn} onPress={() => void openBarcodeScanner()}>
-          <Text style={styles.toolBtnText}>Scan Barcode ({barcodes.length})</Text>
-        </Pressable>
-        <Pressable style={styles.toolBtn} onPress={() => void pickPhoto()}>
-          <Text style={styles.toolBtnText}>Meal Photo ({photoUris.length})</Text>
-        </Pressable>
-      </View>
-
-      {barcodes.length > 0 && (
-        <View style={styles.metaBox}>
-          {barcodes.map((bc) => (
-            <Text key={bc.code} style={styles.metaText}>
-              Barcode {bc.code} × {bc.servings} serving(s)
-            </Text>
-          ))}
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.canvas }]}
+      contentContainerStyle={styles.content}
+    >
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: colors.surface, borderColor: colors.border },
+        ]}
+      >
+        <View>
+          <Text style={[styles.title, { color: colors.textPrimary }]}>Log a Meal</Text>
+          <Text style={[styles.subtitle, { color: colors.textMuted }]}>
+            Describe whole dishes naturally — we keep things like orange chicken together.
+          </Text>
         </View>
-      )}
-      {audioUri && <Text style={styles.metaText}>Voice memo ready for local Whisper upload</Text>}
-      {feedback && <Text style={styles.feedback}>{feedback}</Text>}
 
-      <View style={styles.submitRow}>
-        {canForceProcess && (
-          <Pressable style={styles.forceBtn} onPress={() => void handleSubmit(true)}>
-            <Text style={styles.forceBtnText}>Process Now</Text>
+        <View
+          style={[
+            styles.slotRow,
+            { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+          ]}
+        >
+          {(["breakfast", "lunch", "dinner", "snack"] as MealSlot[]).map((slot) => {
+            const active = mealSlot === slot;
+            return (
+              <Pressable
+                key={slot}
+                style={[
+                  styles.slotChip,
+                  active && { backgroundColor: colors.surface, borderColor: colors.border },
+                ]}
+                onPress={() => setMealSlot(slot)}
+              >
+                <Text
+                  style={[
+                    styles.slotText,
+                    { color: active ? colors.tealText : colors.textSecondary },
+                  ]}
+                >
+                  {slot}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <TextInput
+          multiline
+          value={text}
+          onChangeText={setText}
+          placeholder='Example: "Orange chicken and half super greens with 20 oz water"'
+          placeholderTextColor={colors.textMuted}
+          style={[
+            styles.textArea,
+            {
+              backgroundColor: colors.surfaceMuted,
+              borderColor: colors.border,
+              color: colors.textPrimary,
+            },
+          ]}
+        />
+
+        <TextInput
+          value={restaurant}
+          onChangeText={setRestaurant}
+          placeholder="Restaurant / brand (optional)"
+          placeholderTextColor={colors.textMuted}
+          style={[
+            styles.input,
+            {
+              backgroundColor: colors.surfaceMuted,
+              borderColor: colors.border,
+              color: colors.textPrimary,
+            },
+          ]}
+        />
+
+        <View style={styles.actionGrid}>
+          <Pressable
+            style={[
+              styles.toolBtn,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+              listening && { backgroundColor: colors.tealSoft, borderColor: colors.teal },
+            ]}
+            onPress={() => void toggleLiveSpeech()}
+          >
+            <Text style={[styles.toolBtnText, { color: listening ? colors.tealText : colors.textPrimary }]}>
+              {listening ? "Stop Dictation" : "Live Dictation"}
+            </Text>
           </Pressable>
+          <Pressable
+            style={[
+              styles.toolBtn,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+              recording && { backgroundColor: colors.roseSoft, borderColor: colors.roseBorder },
+            ]}
+            onPress={() => void toggleVoiceMemo()}
+          >
+            <Text style={[styles.toolBtnText, { color: recording ? colors.roseText : colors.textPrimary }]}>
+              {recording ? "Stop Memo" : "Voice Memo"}
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.toolBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+            onPress={() => void openBarcodeScanner()}
+          >
+            <Text style={[styles.toolBtnText, { color: colors.textPrimary }]}>
+              Scan Barcode ({barcodes.length})
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.toolBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+            onPress={() => void pickPhoto()}
+          >
+            <Text style={[styles.toolBtnText, { color: colors.textPrimary }]}>
+              Meal Photo ({photoUris.length})
+            </Text>
+          </Pressable>
+        </View>
+
+        {barcodes.length > 0 && (
+          <View style={[styles.metaBox, { backgroundColor: colors.skySoft }]}>
+            {barcodes.map((bc) => (
+              <Text key={bc.code} style={[styles.metaText, { color: colors.skyText }]}>
+                Barcode {bc.code} × {bc.servings} serving(s)
+              </Text>
+            ))}
+          </View>
         )}
-        <Pressable style={styles.queueBtn} onPress={() => void handleSubmit(false)}>
-          <Text style={styles.queueBtnText}>Queue Meal</Text>
-        </Pressable>
+        {audioUri && (
+          <Text style={[styles.metaText, { color: colors.skyText }]}>
+            Voice memo ready for upload
+          </Text>
+        )}
+
+        {!canForceProcess && (
+          <Text style={[styles.idleNote, { color: colors.textMuted, backgroundColor: colors.surfaceMuted }]}>
+            Your meal will be analyzed automatically next time the PC is idle.
+          </Text>
+        )}
+
+        {feedback && (
+          <View style={[styles.feedbackBox, { backgroundColor: colors.tealSoft }]}>
+            <Text style={[styles.feedback, { color: colors.tealText }]}>{feedback}</Text>
+          </View>
+        )}
+
+        <View style={styles.submitRow}>
+          {canForceProcess && (
+            <Pressable
+              style={[
+                styles.forceBtn,
+                { borderColor: colors.teal, backgroundColor: colors.tealSoft },
+              ]}
+              onPress={() => void handleSubmit(true)}
+            >
+              <Text style={[styles.forceBtnText, { color: colors.tealText }]}>Process Now</Text>
+            </Pressable>
+          )}
+          <Pressable
+            style={[styles.queueBtn, { backgroundColor: colors.teal }]}
+            onPress={() => void handleSubmit(false)}
+          >
+            <Text style={styles.queueBtnText}>Save Meal</Text>
+          </Pressable>
+        </View>
       </View>
 
       <Modal visible={scannerOpen} animationType="slide">
-        <View style={{ flex: 1, backgroundColor: "#000" }}>
+        <View style={{ flex: 1, backgroundColor: "#000000" }}>
           <CameraView
             style={{ flex: 1 }}
             barcodeScannerSettings={{
@@ -225,8 +331,11 @@ export default function LogMealScreen() {
               setFeedback(`Scanned barcode ${data}`);
             }}
           />
-          <Pressable style={styles.closeScan} onPress={() => setScannerOpen(false)}>
-            <Text style={styles.queueBtnText}>Close Scanner</Text>
+          <Pressable
+            style={[styles.closeScan, { backgroundColor: colors.surface }]}
+            onPress={() => setScannerOpen(false)}
+          >
+            <Text style={{ color: colors.textPrimary, fontWeight: "700" }}>Close Scanner</Text>
           </Pressable>
         </View>
       </Modal>
@@ -235,77 +344,81 @@ export default function LogMealScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#020617" },
-  content: { padding: 16, gap: 12 },
-  title: { color: "#f8fafc", fontSize: 20, fontWeight: "700" },
-  slotRow: { flexDirection: "row", gap: 6 },
+  container: { flex: 1 },
+  content: { padding: 16, paddingBottom: 28 },
+  card: {
+    borderRadius: 24,
+    borderWidth: 1,
+    padding: 18,
+    gap: 14,
+  },
+  title: { fontSize: 22, fontWeight: "700" },
+  subtitle: { fontSize: 12, marginTop: 2, lineHeight: 17 },
+  slotRow: {
+    flexDirection: "row",
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 3,
+    gap: 3,
+  },
   slotChip: {
     flex: 1,
     paddingVertical: 8,
-    borderRadius: 10,
+    borderRadius: 11,
     borderWidth: 1,
-    borderColor: "#334155",
-    backgroundColor: "#0f172a",
+    borderColor: "transparent",
     alignItems: "center",
   },
-  slotChipActive: { borderColor: "#10b981", backgroundColor: "rgba(16,185,129,0.2)" },
-  slotText: { color: "#e2e8f0", fontSize: 11, textTransform: "capitalize", fontWeight: "600" },
+  slotText: { fontSize: 12, textTransform: "capitalize", fontWeight: "600" },
   textArea: {
-    minHeight: 96,
-    borderRadius: 14,
+    minHeight: 104,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: "#334155",
-    backgroundColor: "#0f172a",
-    color: "#ffffff",
-    padding: 12,
+    padding: 14,
+    fontSize: 14,
     textAlignVertical: "top",
   },
   input: {
-    borderRadius: 12,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: "#334155",
-    backgroundColor: "#0f172a",
-    color: "#ffffff",
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    fontSize: 14,
   },
   actionGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   toolBtn: {
     width: "48%",
-    borderRadius: 12,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: "#334155",
-    backgroundColor: "#0f172a",
     paddingVertical: 12,
     alignItems: "center",
   },
-  toolBtnText: { color: "#e2e8f0", fontSize: 12, fontWeight: "600" },
-  metaBox: { padding: 10, borderRadius: 10, backgroundColor: "#0f172a", gap: 4 },
-  metaText: { color: "#7dd3fc", fontSize: 12 },
-  feedback: { color: "#6ee7b7", fontSize: 12 },
-  submitRow: { flexDirection: "row", gap: 10, marginTop: 6 },
+  toolBtnText: { fontSize: 12, fontWeight: "600" },
+  metaBox: { padding: 10, borderRadius: 12, gap: 4 },
+  metaText: { fontSize: 12, fontWeight: "500" },
+  idleNote: { fontSize: 11, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12 },
+  feedbackBox: { borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9 },
+  feedback: { fontSize: 12, fontWeight: "600" },
+  submitRow: { flexDirection: "row", gap: 10, marginTop: 2 },
   forceBtn: {
     flex: 1,
-    borderRadius: 12,
+    borderRadius: 999,
     borderWidth: 1,
-    borderColor: "#10b981",
     paddingVertical: 14,
     alignItems: "center",
   },
-  forceBtnText: { color: "#6ee7b7", fontWeight: "700" },
+  forceBtnText: { fontWeight: "700", fontSize: 14 },
   queueBtn: {
     flex: 1,
-    borderRadius: 12,
-    backgroundColor: "#059669",
+    borderRadius: 999,
     paddingVertical: 14,
     alignItems: "center",
   },
-  queueBtnText: { color: "#ffffff", fontWeight: "700" },
+  queueBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 14 },
   closeScan: {
     position: "absolute",
     bottom: 40,
     alignSelf: "center",
-    backgroundColor: "#0f172a",
     paddingHorizontal: 24,
     paddingVertical: 12,
     borderRadius: 999,

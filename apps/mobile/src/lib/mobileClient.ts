@@ -8,7 +8,7 @@ import {
   type WaterLog,
 } from "@dishsense/shared";
 import * as Crypto from "expo-crypto";
-import { doc, setDoc, updateDoc } from "firebase/firestore";
+import { deleteDoc, doc, setDoc, updateDoc } from "firebase/firestore";
 import { ref, uploadBytes } from "firebase/storage";
 import {
   applyClarificationAnswer,
@@ -94,6 +94,14 @@ export async function logMobileWater(amountMl: number): Promise<WaterLog> {
     }
   }
   return log;
+}
+
+export async function deleteMobileWater(waterLogId: string): Promise<void> {
+  if (!isMobileFirebaseConfigured()) return;
+  const { auth, db } = getMobileFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  await deleteDoc(doc(db, "users", uid, "waterLogs", waterLogId));
 }
 
 export async function submitMobileClarification(
