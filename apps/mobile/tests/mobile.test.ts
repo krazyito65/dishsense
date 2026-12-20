@@ -1,5 +1,6 @@
 import { FoodEntrySchema, hasAcceptedCurrentDisclaimer } from "@dishsense/shared";
 import { describe, expect, it } from "vitest";
+import { parseMobileAuthCallbackUrl } from "../src/auth/authCallback.js";
 import { MOBILE_OAUTH_PROVIDERS } from "../src/auth/providers.js";
 import {
   applyClarificationAnswer,
@@ -114,5 +115,20 @@ describe("Mobile Payload & Media Helpers", () => {
     expect(MOBILE_THEME_PALETTES.dark.canvas).toBe("#141210");
     expect(toggleMobileTheme("light")).toBe("dark");
     expect(toggleMobileTheme("dark")).toBe("light");
+  });
+
+  it("parses mobile OAuth callback fragments and rejects state mismatch or missing tokens", () => {
+    const parsed = parseMobileAuthCallbackUrl(
+      "dishsense://auth-callback#state=s-42&id_token=id.tok&access_token=acc.tok",
+      "s-42",
+    );
+    expect(parsed).toEqual({ idToken: "id.tok", accessToken: "acc.tok" });
+
+    expect(() =>
+      parseMobileAuthCallbackUrl("dishsense://auth-callback#state=wrong&id_token=id.tok", "s-42"),
+    ).toThrow("state mismatch");
+    expect(() =>
+      parseMobileAuthCallbackUrl("dishsense://auth-callback#state=s-42", "s-42"),
+    ).toThrow("valid Google token");
   });
 });

@@ -5,19 +5,73 @@ import {
   MOBILE_OAUTH_PROVIDERS,
   requestMobileAccountDeletion,
 } from "../../src/auth/mobileAuth";
+import { saveMobileUserProfile } from "../../src/lib/mobileClient";
+import { useMobileSession } from "../../src/lib/mobileSessionContext";
 import { useMobileTheme } from "../../src/lib/mobileThemeContext";
 
 export default function SettingsScreen() {
   const { mode, colors, setMode } = useMobileTheme();
+  const { account, profile, mode: appMode, refresh, signOut } = useMobileSession();
   const [selectedPreset, setSelectedPreset] = useState(GOAL_PRESETS[0]!.id);
   const [deleteText, setDeleteText] = useState("");
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+
+  const handleSelectPreset = async (presetId: string) => {
+    const preset = GOAL_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setSelectedPreset(preset.id);
+    if (!profile) return;
+    setBusy(true);
+    try {
+      await saveMobileUserProfile({
+        ...profile,
+        pinnedMetrics: [...preset.pinnedMetrics],
+        goals: { ...preset.goals },
+      });
+      await refresh();
+      setMsg(`Saved ${preset.name} preset.`);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Could not save preset.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: colors.canvas }]}
       contentContainerStyle={styles.content}
     >
+      {/* Account Summary & Sign Out */}
+      {account && (
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}
+        >
+          <Text style={[styles.heading, { color: colors.textPrimary }]}>Account</Text>
+          <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>
+            {account.displayName || account.email || account.uid}
+          </Text>
+          {account.email && (
+            <Text style={[styles.rowSub, { color: colors.textMuted }]}>{account.email}</Text>
+          )}
+          {appMode === "firebase" && (
+            <Pressable
+              style={[
+                styles.signOutBtn,
+                { borderColor: colors.border, backgroundColor: colors.surfaceMuted },
+              ]}
+              onPress={() => void signOut()}
+            >
+              <Text style={[styles.signOutText, { color: colors.textPrimary }]}>Sign Out</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+
       {/* Appearance Segmented Toggle */}
       <View
         style={[
@@ -64,6 +118,7 @@ export default function SettingsScreen() {
           return (
             <Pressable
               key={preset.id}
+              disabled={busy}
               style={[
                 styles.rowBtn,
                 {
@@ -71,10 +126,7 @@ export default function SettingsScreen() {
                   backgroundColor: active ? colors.tealSoft : colors.surfaceMuted,
                 },
               ]}
-              onPress={() => {
-                setSelectedPreset(preset.id);
-                setMsg(`Selected ${preset.name}`);
-              }}
+              onPress={() => void handleSelectPreset(preset.id)}
             >
               <Text
                 style={[
@@ -166,16 +218,20 @@ export default function SettingsScreen() {
           style={[
             styles.deleteBtn,
             { backgroundColor: colors.rose },
-            deleteText !== "DELETE" && { opacity: 0.4 },
+            (deleteText !== "DELETE" || busy) && { opacity: 0.4 },
           ]}
-          disabled={deleteText !== "DELETE"}
+          disabled={deleteText !== "DELETE" || busy}
           onPress={async () => {
+            setBusy(true);
             try {
               await requestMobileAccountDeletion(deleteText);
               setDeleteText("");
               setMsg("Account deletion completed.");
+              await refresh();
             } catch (err) {
               setMsg(err instanceof Error ? err.message : "Delete failed");
+            } finally {
+              setBusy(false);
             }
           }}
         >
@@ -198,6 +254,15 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   heading: { fontSize: 16, fontWeight: "700" },
+  signOutBtn: {
+    alignSelf: "flex-start",
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    marginTop: 2,
+  },
+  signOutText: { fontSize: 12, fontWeight: "600" },
   segmented: {
     flexDirection: "row",
     borderRadius: 12,

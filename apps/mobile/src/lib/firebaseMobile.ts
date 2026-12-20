@@ -1,6 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { initializeApp, type FirebaseApp } from "firebase/app";
-import { getAuth, type Auth } from "firebase/auth";
+import * as FirebaseAuth from "firebase/auth";
 import { getFirestore, type Firestore } from "firebase/firestore";
 import { getStorage, type FirebaseStorage } from "firebase/storage";
 
@@ -15,10 +15,37 @@ export function isMobileFirebaseConfigured(): boolean {
 }
 
 let cachedMobileApp: FirebaseApp | null = null;
+let cachedMobileAuth: FirebaseAuth.Auth | null = null;
+
+function initMobileAuth(app: FirebaseApp): FirebaseAuth.Auth {
+  if (cachedMobileAuth) return cachedMobileAuth;
+  // getReactNativePersistence is exposed under the react-native export condition
+  // at runtime in Metro, so we look it up dynamically to keep Node/tsc clean.
+  const maybeGetRnPersistence = (
+    FirebaseAuth as unknown as {
+      getReactNativePersistence?: (
+        storage: typeof AsyncStorage,
+      ) => FirebaseAuth.Persistence;
+    }
+  ).getReactNativePersistence;
+
+  if (typeof maybeGetRnPersistence === "function") {
+    try {
+      cachedMobileAuth = FirebaseAuth.initializeAuth(app, {
+        persistence: maybeGetRnPersistence(AsyncStorage),
+      });
+      return cachedMobileAuth;
+    } catch {
+      // Already initialized (e.g., Fast Refresh) — fall back to getAuth.
+    }
+  }
+  cachedMobileAuth = FirebaseAuth.getAuth(app);
+  return cachedMobileAuth;
+}
 
 export function getMobileFirebaseServices(): {
   app: FirebaseApp;
-  auth: Auth;
+  auth: FirebaseAuth.Auth;
   db: Firestore;
   storage: FirebaseStorage;
 } {
@@ -35,14 +62,23 @@ export function getMobileFirebaseServices(): {
       appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID,
     });
   }
+  const auth = initMobileAuth(cachedMobileApp);
   return {
     app: cachedMobileApp,
-    auth: getAuth(cachedMobileApp),
+    auth,
     db: getFirestore(cachedMobileApp),
     storage: getStorage(cachedMobileApp),
   };
 }
 
 export function getMobileApiBaseUrl(): string {
-  return (process.env.EXPO_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
+  const configured = (process.env.EXPO_PUBLIC_API_BASE_URL ?? "").trim();
+  if (configured) {
+    return configured.replace(/\/$/, "");
+  }
+  const projectId = (process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID ?? "").trim();
+  if (projectId) {
+    return `https://${projectId}.web.app`;
+  }
+  return "";
 }

@@ -6,11 +6,16 @@ import {
   type MobileAdminAction,
   type MobileAdminOverview,
 } from "../../src/lib/governance";
+import { useMobileSession } from "../../src/lib/mobileSessionContext";
 import { useMobileTheme } from "../../src/lib/mobileThemeContext";
 
 export default function AdminScreen() {
   const { colors } = useMobileTheme();
+  const { refresh } = useMobileSession();
   const [overview, setOverview] = useState<MobileAdminOverview | null>(null);
+  const [skipUserEdited, setSkipUserEdited] = useState(true);
+  const [confirmBackfill, setConfirmBackfill] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = async () => {
@@ -32,6 +37,32 @@ export default function AdminScreen() {
       setMsg(note);
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Action failed.");
+    }
+  };
+
+  const handleBackfill = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const next = await sendMobileAdminAction({
+        action: "backfill_all_entries",
+        skipUserEdited,
+      });
+      setOverview(next);
+      setConfirmBackfill(false);
+      const summary = next.backfill;
+      if (summary) {
+        setMsg(
+          `Queued ${summary.queuedCount} meals across ${summary.accountCount} accounts (${summary.skippedEditedCount} manually edited skipped).`,
+        );
+      } else {
+        setMsg("Backfill queued for idle-time analysis.");
+      }
+      await refresh();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Backfill failed.");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -105,6 +136,71 @@ export default function AdminScreen() {
                   </Pressable>
                 );
               })}
+            </View>
+          </View>
+
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.heading, { color: colors.textPrimary }]}>
+              Data Maintenance — Backfill All Meals
+            </Text>
+            <Text style={[styles.sub, { color: colors.textSecondary }]}>
+              Re-queues completed and failed meals across all approved accounts for idle-time PC
+              analysis without exposing anyone&apos;s logs.
+            </Text>
+            <Pressable
+              style={[
+                styles.toggleBtn,
+                {
+                  borderColor: skipUserEdited ? colors.teal : colors.border,
+                  backgroundColor: skipUserEdited ? colors.tealSoft : colors.surfaceMuted,
+                  paddingHorizontal: 12,
+                },
+              ]}
+              onPress={() => setSkipUserEdited((v) => !v)}
+            >
+              <Text
+                style={[
+                  styles.btnText,
+                  { color: skipUserEdited ? colors.tealText : colors.textPrimary },
+                ]}
+              >
+                {skipUserEdited
+                  ? "Skip manually edited meals: ON"
+                  : "Skip manually edited meals: OFF"}
+              </Text>
+            </Pressable>
+            <View style={styles.row}>
+              {confirmBackfill ? (
+                <>
+                  <Pressable
+                    disabled={busy}
+                    style={[styles.approveBtn, { backgroundColor: colors.teal, flex: 1, alignItems: "center" }]}
+                    onPress={() => void handleBackfill()}
+                  >
+                    <Text style={styles.whiteBtnText}>Confirm Backfill</Text>
+                  </Pressable>
+                  <Pressable
+                    disabled={busy}
+                    style={[styles.smallBtn, { borderColor: colors.border, backgroundColor: colors.surfaceMuted }]}
+                    onPress={() => setConfirmBackfill(false)}
+                  >
+                    <Text style={[styles.btnText, { color: colors.textPrimary }]}>Cancel</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <Pressable
+                  disabled={busy}
+                  style={[styles.approveBtn, { backgroundColor: colors.teal, flex: 1, alignItems: "center", paddingVertical: 11 }]}
+                  onPress={() => setConfirmBackfill(true)}
+                >
+                  <Text style={styles.whiteBtnText}>Queue Backfill</Text>
+                </Pressable>
+              )}
             </View>
           </View>
 

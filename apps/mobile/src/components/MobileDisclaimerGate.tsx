@@ -15,9 +15,10 @@ export const MOBILE_DISCLAIMER_STORAGE_KEY = "dishsense.disclaimer.acceptedVersi
 
 interface MobileDisclaimerGateProps {
   onAccepted: () => void;
+  onAccept?: () => Promise<void>;
 }
 
-export function MobileDisclaimerGate({ onAccepted }: MobileDisclaimerGateProps) {
+export function MobileDisclaimerGate({ onAccepted, onAccept }: MobileDisclaimerGateProps) {
   const { colors } = useMobileTheme();
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -26,13 +27,17 @@ export function MobileDisclaimerGate({ onAccepted }: MobileDisclaimerGateProps) 
     if (!checked) return;
     setBusy(true);
     try {
-      const patch = buildDisclaimerAcceptancePatch();
-      await AsyncStorage.setItem(MOBILE_DISCLAIMER_STORAGE_KEY, patch.disclaimerAcceptedVersion);
-      if (isMobileFirebaseConfigured()) {
-        const { auth, db } = getMobileFirebaseServices();
-        const uid = auth.currentUser?.uid;
-        if (uid) {
-          await setDoc(doc(db, "users", uid), patch, { merge: true });
+      if (onAccept) {
+        await onAccept();
+      } else {
+        const patch = buildDisclaimerAcceptancePatch();
+        await AsyncStorage.setItem(MOBILE_DISCLAIMER_STORAGE_KEY, patch.disclaimerAcceptedVersion);
+        if (isMobileFirebaseConfigured()) {
+          const { auth, db } = getMobileFirebaseServices();
+          const uid = auth.currentUser?.uid;
+          if (uid) {
+            await setDoc(doc(db, "users", uid), patch, { merge: true });
+          }
         }
       }
       onAccepted();

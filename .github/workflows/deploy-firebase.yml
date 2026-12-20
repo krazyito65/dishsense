@@ -67,4 +67,12 @@ jobs:
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
       - if: steps.check.outputs.configured == 'true'
+        name: Configure Firebase Hosting target
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_HOSTING_SITES: ${{ secrets.FIREBASE_HOSTING_SITES }}
+        run: |
+          SITES="${FIREBASE_HOSTING_SITES:-$FIREBASE_PROJECT_ID}"
+          npx --yes firebase-tools target:apply hosting app $SITES --project "$FIREBASE_PROJECT_ID" --non-interactive
+      - if: steps.check.outputs.configured == 'true'
         run: npx --yes firebase-tools deploy --project "${{ secrets.FIREBASE_PROJECT_ID }}" --non-interactive

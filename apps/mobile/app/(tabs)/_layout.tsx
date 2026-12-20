@@ -1,9 +1,11 @@
 import { Tabs } from "expo-router";
 import { Pressable, StyleSheet, Text } from "react-native";
+import { useMobileSession } from "../../src/lib/mobileSessionContext";
 import { useMobileTheme } from "../../src/lib/mobileThemeContext";
 
 export default function TabsLayout() {
   const { mode, colors, toggle } = useMobileTheme();
+  const { isAdmin } = useMobileSession();
 
   return (
     <Tabs
@@ -46,7 +48,13 @@ export default function TabsLayout() {
       <Tabs.Screen name="index" options={{ title: "Today" }} />
       <Tabs.Screen name="log" options={{ title: "Log Meal" }} />
       <Tabs.Screen name="settings" options={{ title: "Settings" }} />
-      <Tabs.Screen name="admin" options={{ title: "Admin" }} />
+      <Tabs.Screen
+        name="admin"
+        options={{
+          title: "Admin",
+          href: isAdmin ? undefined : null,
+        }}
+      />
     </Tabs>
   );
 }

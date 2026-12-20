@@ -6,7 +6,7 @@ import {
   ExpoSpeechRecognitionModule,
   useSpeechRecognitionEvent,
 } from "expo-speech-recognition";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Modal,
   Pressable,
@@ -17,14 +17,13 @@ import {
   View,
 } from "react-native";
 import { dedupeAndMergeBarcode } from "../../src/lib/entryPayloads";
-import { isMobileFirebaseConfigured } from "../../src/lib/firebaseMobile";
-import { bootstrapMobileAccount } from "../../src/lib/governance";
-import { canForceProcessMeal } from "../../src/lib/governanceRules";
 import { submitMobileMealEntry } from "../../src/lib/mobileClient";
+import { useMobileSession } from "../../src/lib/mobileSessionContext";
 import { useMobileTheme } from "../../src/lib/mobileThemeContext";
 
 export default function LogMealScreen() {
   const { colors } = useMobileTheme();
+  const { isAdmin: canForceProcess, refresh } = useMobileSession();
   const [text, setText] = useState("");
   const [restaurant, setRestaurant] = useState("");
   const [mealSlot, setMealSlot] = useState<MealSlot>("lunch");
@@ -34,23 +33,8 @@ export default function LogMealScreen() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [listening, setListening] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [canForceProcess, setCanForceProcess] = useState(() => !isMobileFirebaseConfigured());
-
-  useEffect(() => {
-    if (!isMobileFirebaseConfigured()) return;
-    let active = true;
-    bootstrapMobileAccount()
-      .then((res) => {
-        if (active) setCanForceProcess(canForceProcessMeal(res?.account));
-      })
-      .catch(() => {
-        if (active) setCanForceProcess(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const [cameraPerm, requestCameraPerm] = useCameraPermissions();
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -111,6 +95,17 @@ export default function LogMealScreen() {
     }
   };
 
+  const pickGalleryPhoto = async () => {
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      quality: 0.9,
+    });
+    if (!result.canceled && result.assets[0]?.uri) {
+      setPhotoUris((prev) => [...prev, result.assets[0]!.uri].slice(0, 4));
+      setFeedback("Gallery photo attached.");
+    }
+  };
+
   const openBarcodeScanner = async () => {
     if (!cameraPerm?.granted) {
       const res = await requestCameraPerm();
@@ -127,25 +122,34 @@ export default function LogMealScreen() {
       setFeedback("Add a description, voice memo, barcode, or meal photo first.");
       return;
     }
-    const entry = await submitMobileMealEntry({
-      text,
-      restaurant,
-      mealSlot,
-      barcodes,
-      photoUris,
-      audioUri,
-      forceProcess: forceProcess && canForceProcess,
-    });
-    setText("");
-    setRestaurant("");
-    setBarcodes([]);
-    setPhotoUris([]);
-    setAudioUri(undefined);
-    setFeedback(
-      forceProcess && canForceProcess
-        ? `Saved meal (${entry.id.slice(0, 8)}) for immediate analysis.`
-        : `Saved meal (${entry.id.slice(0, 8)}) — analyzes when PC is idle.`,
-    );
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      const entry = await submitMobileMealEntry({
+        text,
+        restaurant,
+        mealSlot,
+        barcodes,
+        photoUris,
+        audioUri,
+        forceProcess: forceProcess && canForceProcess,
+      });
+      setText("");
+      setRestaurant("");
+      setBarcodes([]);
+      setPhotoUris([]);
+      setAudioUri(undefined);
+      await refresh();
+      setFeedback(
+        forceProcess && canForceProcess
+          ? `Saved meal (${entry.id.slice(0, 8)}) for immediate analysis.`
+          : `Saved meal (${entry.id.slice(0, 8)}) — analyzes when PC is idle.`,
+      );
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Could not save meal.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -265,7 +269,15 @@ export default function LogMealScreen() {
             onPress={() => void pickPhoto()}
           >
             <Text style={[styles.toolBtnText, { color: colors.textPrimary }]}>
-              Meal Photo ({photoUris.length})
+              Take Photo ({photoUris.length})
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.toolBtn, { width: "100%", backgroundColor: colors.surface, borderColor: colors.border }]}
+            onPress={() => void pickGalleryPhoto()}
+          >
+            <Text style={[styles.toolBtnText, { color: colors.textPrimary }]}>
+              Pick Photo from Gallery
             </Text>
           </Pressable>
         </View>
@@ -300,20 +312,29 @@ export default function LogMealScreen() {
         <View style={styles.submitRow}>
           {canForceProcess && (
             <Pressable
+              disabled={submitting}
               style={[
                 styles.forceBtn,
                 { borderColor: colors.teal, backgroundColor: colors.tealSoft },
+                submitting && { opacity: 0.6 },
               ]}
               onPress={() => void handleSubmit(true)}
             >
-              <Text style={[styles.forceBtnText, { color: colors.tealText }]}>Process Now</Text>
+              <Text style={[styles.forceBtnText, { color: colors.tealText }]}>
+                {submitting ? "Saving..." : "Process Now"}
+              </Text>
             </Pressable>
           )}
           <Pressable
-            style={[styles.queueBtn, { backgroundColor: colors.teal }]}
+            disabled={submitting}
+            style={[
+              styles.queueBtn,
+              { backgroundColor: colors.teal },
+              submitting && { opacity: 0.6 },
+            ]}
             onPress={() => void handleSubmit(false)}
           >
-            <Text style={styles.queueBtnText}>Save Meal</Text>
+            <Text style={styles.queueBtnText}>{submitting ? "Saving..." : "Save Meal"}</Text>
           </Pressable>
         </View>
       </View>

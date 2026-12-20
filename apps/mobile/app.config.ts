@@ -10,9 +10,19 @@ const config: ExpoConfig = {
   scheme: "dishsense",
   version: "0.1.0",
   orientation: "portrait",
-  userInterfaceStyle: "dark",
+  userInterfaceStyle: "automatic",
+  icon: "./assets/icon.png",
+  splash: {
+    image: "./assets/splash-icon.png",
+    resizeMode: "contain",
+    backgroundColor: "#FAF8F5",
+  },
   android: {
     package: androidPackage,
+    adaptiveIcon: {
+      foregroundImage: "./assets/adaptive-icon.png",
+      backgroundColor: "#0F766E",
+    },
     permissions: [
       "CAMERA",
       "RECORD_AUDIO",
@@ -30,6 +40,7 @@ const config: ExpoConfig = {
   },
   plugins: [
     "expo-router",
+    "expo-web-browser",
     "expo-camera",
     "expo-audio",
     "expo-notifications",

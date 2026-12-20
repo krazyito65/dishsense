@@ -23,6 +23,7 @@ import {
 import { formatAuthError } from "../src/lib/firebase.js";
 import { computeTargetDimensions } from "../src/lib/imageCompression.js";
 import { getStoredTheme, toggleTheme } from "../src/lib/theme.js";
+import { buildMobileAuthCallbackUrl } from "../src/pages/MobileAuthBridgePage.js";
 
 describe("Web Helpers, Demo Sandbox & Admin Governance", () => {
   beforeEach(() => {
@@ -318,5 +319,30 @@ describe("Web Helpers, Demo Sandbox & Admin Governance", () => {
     expect(reloadedE1.status).toBe("queued");
     expect(reloadedE1.userEdited).toBe(false);
     expect(reloadedE1.forceProcess).toBe(false);
+  });
+
+  it("builds strict dishsense:// fragment callback URLs for mobile OAuth bridge", () => {
+    const ok = buildMobileAuthCallbackUrl("dishsense://auth-callback", "state-123", {
+      idToken: "id.jwt.tok",
+      accessToken: "ya29.acc",
+    });
+    expect(ok.startsWith("dishsense://auth-callback#")).toBe(true);
+    const params = new URLSearchParams(ok.split("#")[1]);
+    expect(params.get("state")).toBe("state-123");
+    expect(params.get("id_token")).toBe("id.jwt.tok");
+    expect(params.get("access_token")).toBe("ya29.acc");
+
+    expect(() =>
+      buildMobileAuthCallbackUrl("https://evil.example/cb", "state-123", { idToken: "x" }),
+    ).toThrow("dishsense://");
+    expect(() =>
+      buildMobileAuthCallbackUrl("javascript:alert(1)", "state-123", { idToken: "x" }),
+    ).toThrow("dishsense://");
+    expect(() =>
+      buildMobileAuthCallbackUrl("dishsense://auth-callback", "", { idToken: "x" }),
+    ).toThrow("state");
+    expect(() =>
+      buildMobileAuthCallbackUrl("dishsense://auth-callback", "state-123", {}),
+    ).toThrow("token");
   });
 });

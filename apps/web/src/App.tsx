@@ -44,6 +44,7 @@ import { AdminPage } from "./pages/AdminPage.js";
 import { AnalyticsAndDoctorReportPage } from "./pages/AnalyticsAndDoctorReportPage.js";
 import { DashboardPage } from "./pages/DashboardPage.js";
 import { DoctorSharePage } from "./pages/DoctorSharePage.js";
+import { MobileAuthBridgePage } from "./pages/MobileAuthBridgePage.js";
 import { SettingsAndSharesPage } from "./pages/SettingsAndSharesPage.js";
 import { SharedDoctorViewPage } from "./pages/SharedDoctorViewPage.js";
 
@@ -53,6 +54,11 @@ function readInitialShareToken(): string | null {
   if (typeof window === "undefined") return null;
   const match = /^\/share\/([^/?#]+)/.exec(window.location.pathname);
   return match?.[1] ? decodeURIComponent(match[1]) : null;
+}
+
+function isMobileAuthRoute(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.location.pathname.replace(/\/+$/, "") === "/mobile-auth";
 }
 
 function friendlySyncStatus(state: string): { label: string; dotClass: string } {
@@ -117,6 +123,12 @@ export function App() {
       // ignore invalid URL
     }
   };
+
+  if (isMobileAuthRoute()) {
+    return (
+      <MobileAuthBridgePage theme={theme} onToggleTheme={handleToggleTheme} />
+    );
+  }
 
   if (shareToken) {
     return (

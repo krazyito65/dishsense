@@ -26,6 +26,7 @@
     }
   ],
   "hosting": {
+    "target": "app",
     "public": "apps/web/dist",
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
     "rewrites": [
