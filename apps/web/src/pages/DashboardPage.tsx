@@ -19,14 +19,21 @@ import {
   MessageCircleQuestion,
   Plus,
   Sparkles,
+  Trash2,
   Utensils,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { EditMealDrawer } from "../components/EditMealDrawer.js";
 import { LogFoodDrawer } from "../components/LogFoodDrawer.js";
 import { LogWaterDrawer } from "../components/LogWaterDrawer.js";
 import { MetricRingCard } from "../components/MetricRingCard.js";
-import { addWaterLog, answerClarification, triggerProcessNow } from "../lib/dataClient.js";
+import {
+  addWaterLog,
+  answerClarification,
+  deleteMealEntry,
+  deleteWaterLog,
+  triggerProcessNow,
+} from "../lib/dataClient.js";
 
 interface DashboardPageProps {
   profile: UserProfile;
@@ -105,9 +112,13 @@ export function DashboardPage({
   const [foodDrawerSlot, setFoodDrawerSlot] = useState<MealSlot>("lunch");
   const [waterDrawerOpen, setWaterDrawerOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<FoodEntry | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
-  const [quickToast, setQuickToast] = useState<string | null>(null);
+  const [quickToast, setQuickToast] = useState<{ message: string; waterLogId: string } | null>(
+    null,
+  );
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const dayEntries = useMemo(
     () => entries.filter((e) => getLocalDayKey(e.loggedAtUtc, viewerTimeZone) === selectedDay),
@@ -167,10 +178,25 @@ export function DashboardPage({
   const handleQuickBottle = async () => {
     setBusy(true);
     try {
-      await addWaterLog(flOzToMl(16), "Quick bottle");
+      const created = await addWaterLog(flOzToMl(16), "Quick bottle");
       await onRefresh();
-      setQuickToast("Added 16 fl oz water");
-      setTimeout(() => setQuickToast(null), 2400);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      setQuickToast({ message: "Added 16 fl oz water", waterLogId: created.id });
+      toastTimerRef.current = setTimeout(() => setQuickToast(null), 5000);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUndoQuickBottle = async () => {
+    if (!quickToast) return;
+    const idToUndo = quickToast.waterLogId;
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setQuickToast(null);
+    setBusy(true);
+    try {
+      await deleteWaterLog(idToUndo);
+      await onRefresh();
     } finally {
       setBusy(false);
     }
@@ -280,9 +306,17 @@ export function DashboardPage({
         </div>
 
         {quickToast && (
-          <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-3 py-1 text-xs font-medium text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
+          <div className="mt-4 inline-flex items-center gap-2 rounded-full bg-sky-50 px-3.5 py-1.5 text-xs font-medium text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
             <Droplets className="h-3.5 w-3.5" />
-            {quickToast}
+            <span>{quickToast.message}</span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleUndoQuickBottle()}
+              className="ml-1 font-semibold underline hover:text-sky-900 dark:hover:text-sky-100"
+            >
+              Undo
+            </button>
           </div>
         )}
       </section>
@@ -453,7 +487,7 @@ export function DashboardPage({
                             </div>
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-1.5">
+                          <div className="flex shrink-0 items-center gap-1">
                             {isAdmin && entry.status === "queued" && (
                               <button
                                 type="button"
@@ -461,19 +495,54 @@ export function DashboardPage({
                                   await triggerProcessNow(entry.id);
                                   await onRefresh();
                                 }}
-                                className="text-[11px] font-semibold text-teal-700 hover:underline dark:text-teal-400"
+                                className="mr-1 text-[11px] font-semibold text-teal-700 hover:underline dark:text-teal-400"
                               >
                                 Analyze now
                               </button>
                             )}
-                            {entry.items.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingEntry(entry)}
+                              className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-200/70 hover:text-stone-700 dark:hover:bg-stone-800 dark:hover:text-stone-200"
+                              aria-label="Edit meal"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            {confirmDeleteId === entry.id ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    setBusy(true);
+                                    try {
+                                      await deleteMealEntry(entry.id);
+                                      setConfirmDeleteId(null);
+                                      await onRefresh();
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  }}
+                                  className="rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                                >
+                                  Delete?
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="rounded-full px-1.5 py-0.5 text-[10px] text-stone-500 hover:bg-stone-200/70 dark:text-stone-400 dark:hover:bg-stone-800"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={() => setEditingEntry(entry)}
-                                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-200/70 hover:text-stone-700 dark:hover:bg-stone-800 dark:hover:text-stone-200"
-                                aria-label="Edit meal"
+                                onClick={() => setConfirmDeleteId(entry.id)}
+                                className="rounded-lg p-1.5 text-stone-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                                aria-label="Delete meal"
                               >
-                                <Edit3 className="h-3.5 w-3.5" />
+                                <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             )}
                           </div>

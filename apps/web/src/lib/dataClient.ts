@@ -35,6 +35,7 @@ import {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -43,7 +44,7 @@ import {
   setDoc,
   updateDoc,
 } from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
+import { deleteObject, getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import { getProviderDescriptor } from "../auth/AuthProviderRegistry.js";
 import { getApiBaseUrl, getFirebaseServices, isFirebaseConfigured } from "./firebase.js";
 import { compressMealImage } from "./imageCompression.js";
@@ -979,25 +980,69 @@ export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
   return entry;
 }
 
-export async function addWaterLog(amountMl: number, note?: string): Promise<void> {
+export async function addWaterLog(amountMl: number, note?: string): Promise<WaterLog> {
   const id = crypto.randomUUID();
   const log: WaterLog = stripUndefined({
     id,
     loggedAtUtc: nowUtcIso(),
     amountMl,
     source: "quick_add",
-    note,
+    note: note?.trim() || undefined,
   });
   if (!isFirebaseConfigured()) {
     const store = loadDemoStore();
     store.waterLogs.unshift(log);
+    saveDemoStore(store);
+    return log;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await setDoc(doc(db, "users", uid, "waterLogs", id), log);
+  return log;
+}
+
+export async function updateWaterLog(
+  waterLogId: string,
+  amountMl: number,
+  note?: string,
+): Promise<void> {
+  const cleanAmount = Math.max(1, Math.round(amountMl * 10) / 10);
+  const cleanNote = note?.trim() || undefined;
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    const target = store.waterLogs.find((w) => w.id === waterLogId);
+    if (target) {
+      target.amountMl = cleanAmount;
+      if (cleanNote) {
+        target.note = cleanNote;
+      } else {
+        delete target.note;
+      }
+      saveDemoStore(store);
+    }
+    return;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await updateDoc(doc(db, "users", uid, "waterLogs", waterLogId), {
+    amountMl: cleanAmount,
+    note: cleanNote ?? deleteField(),
+  });
+}
+
+export async function deleteWaterLog(waterLogId: string): Promise<void> {
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    store.waterLogs = store.waterLogs.filter((w) => w.id !== waterLogId);
     saveDemoStore(store);
     return;
   }
   const { auth, db } = getFirebaseServices();
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Sign in required.");
-  await setDoc(doc(db, "users", uid, "waterLogs", id), log);
+  await deleteDoc(doc(db, "users", uid, "waterLogs", waterLogId));
 }
 
 export async function triggerProcessNow(entryId: string): Promise<void> {
@@ -1096,11 +1141,61 @@ export async function answerClarification(
   );
 }
 
+export async function updateQueuedMealEntry(
+  entryId: string,
+  patch: { text: string; restaurant?: string; mealSlot: MealSlot },
+): Promise<void> {
+  const cleanText = patch.text.trim();
+  const cleanRestaurant = patch.restaurant?.trim() || undefined;
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    const entry = store.entries.find((e) => e.id === entryId);
+    if (entry) {
+      entry.mealSlot = patch.mealSlot;
+      entry.rawInput = stripUndefined({
+        ...entry.rawInput,
+        text: cleanText,
+        restaurant: cleanRestaurant,
+      });
+      if (entry.status === "failed") {
+        entry.status = "queued";
+        delete entry.errorMessage;
+      }
+      saveDemoStore(store);
+    }
+    return;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  const refDoc = doc(db, "users", uid, "entries", entryId);
+  const snap = await getDoc(refDoc);
+  if (!snap.exists()) return;
+  const existing = snap.data() as FoodEntry;
+  const nextRawInput = stripUndefined({
+    ...existing.rawInput,
+    text: cleanText,
+    restaurant: cleanRestaurant,
+  });
+  const payload: Record<string, unknown> = {
+    mealSlot: patch.mealSlot,
+    rawInput: nextRawInput,
+  };
+  if (existing.status === "failed") {
+    payload.status = "queued";
+    payload.errorMessage = deleteField();
+  }
+  await updateDoc(refDoc, payload);
+}
+
 export async function updateEntryManualTotals(
   entryId: string,
   items: FoodItem[],
+  meta?: { text?: string; restaurant?: string; mealSlot?: MealSlot },
 ): Promise<void> {
   const totals = sumNutrientProfiles(items.map((i) => i.nutrients));
+  const cleanText = meta?.text !== undefined ? meta.text.trim() : undefined;
+  const cleanRestaurant = meta?.restaurant !== undefined ? meta.restaurant.trim() || undefined : undefined;
   if (!isFirebaseConfigured()) {
     const store = loadDemoStore();
     const entry = store.entries.find((e) => e.id === entryId);
@@ -1109,6 +1204,14 @@ export async function updateEntryManualTotals(
       entry.totals = totals;
       entry.userEdited = true;
       entry.status = "completed";
+      if (meta?.mealSlot) entry.mealSlot = meta.mealSlot;
+      if (meta && ("text" in meta || "restaurant" in meta)) {
+        entry.rawInput = stripUndefined({
+          ...entry.rawInput,
+          ...(meta.text !== undefined ? { text: cleanText } : {}),
+          ...("restaurant" in meta ? { restaurant: cleanRestaurant } : {}),
+        });
+      }
       saveDemoStore(store);
     }
     return;
@@ -1116,15 +1219,53 @@ export async function updateEntryManualTotals(
   const { auth, db } = getFirebaseServices();
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Sign in required.");
-  await updateDoc(
-    doc(db, "users", uid, "entries", entryId),
-    stripUndefined({
-      items,
-      totals,
-      userEdited: true,
-      status: "completed",
-    }),
-  );
+  const refDoc = doc(db, "users", uid, "entries", entryId);
+  const updatePayload: Record<string, unknown> = stripUndefined({
+    items,
+    totals,
+    userEdited: true,
+    status: "completed",
+    ...(meta?.mealSlot ? { mealSlot: meta.mealSlot } : {}),
+  });
+  if (meta && ("text" in meta || "restaurant" in meta)) {
+    const snap = await getDoc(refDoc);
+    if (snap.exists()) {
+      const existing = snap.data() as FoodEntry;
+      updatePayload.rawInput = stripUndefined({
+        ...existing.rawInput,
+        ...(meta.text !== undefined ? { text: cleanText } : {}),
+        ...("restaurant" in meta ? { restaurant: cleanRestaurant } : {}),
+      });
+    }
+  }
+  await updateDoc(refDoc, updatePayload);
+}
+
+export async function deleteMealEntry(entryId: string): Promise<void> {
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    store.entries = store.entries.filter((e) => e.id !== entryId);
+    saveDemoStore(store);
+    return;
+  }
+  const { auth, db, storage } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  const refDoc = doc(db, "users", uid, "entries", entryId);
+  let photoPaths: string[] = [];
+  try {
+    const snap = await getDoc(refDoc);
+    if (snap.exists()) {
+      const existing = snap.data() as FoodEntry;
+      photoPaths = existing.rawInput?.photoPaths ?? [];
+    }
+  } catch {
+    // Proceed with document deletion even if pre-read fails
+  }
+  await deleteDoc(refDoc);
+  if (photoPaths.length > 0) {
+    await Promise.allSettled(photoPaths.map((p) => deleteObject(ref(storage, p))));
+  }
 }
 
 export async function saveUserProfile(profile: UserProfile): Promise<void> {

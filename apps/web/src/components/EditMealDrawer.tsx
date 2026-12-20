@@ -1,6 +1,17 @@
-import { computeNetCarbs, type FoodEntry, type FoodItem } from "@dishsense/shared";
+import {
+  computeNetCarbs,
+  emptyNutrientProfile,
+  type FoodEntry,
+  type FoodItem,
+  type MealSlot,
+} from "@dishsense/shared";
+import { Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { updateEntryManualTotals } from "../lib/dataClient.js";
+import {
+  deleteMealEntry,
+  updateEntryManualTotals,
+  updateQueuedMealEntry,
+} from "../lib/dataClient.js";
 import { SlideOverDrawer } from "./SlideOverDrawer.js";
 
 interface EditMealDrawerProps {
@@ -9,15 +20,35 @@ interface EditMealDrawerProps {
   onSaved: () => Promise<void>;
 }
 
+const SLOTS: readonly { id: MealSlot; label: string }[] = [
+  { id: "breakfast", label: "Breakfast" },
+  { id: "lunch", label: "Lunch" },
+  { id: "dinner", label: "Dinner" },
+  { id: "snack", label: "Snack" },
+];
+
 export function EditMealDrawer({ entry, onClose, onSaved }: EditMealDrawerProps) {
+  const [mealSlot, setMealSlot] = useState<MealSlot>("lunch");
+  const [mealText, setMealText] = useState("");
+  const [restaurant, setRestaurant] = useState("");
   const [items, setItems] = useState<FoodItem[]>([]);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (entry) {
+      setMealSlot(entry.mealSlot);
+      setMealText(entry.rawInput.text);
+      setRestaurant(entry.rawInput.restaurant ?? "");
       setItems(entry.items.map((item) => ({ ...item, nutrients: { ...item.nutrients } })));
+      setConfirmDelete(false);
+      setError(null);
     }
   }, [entry]);
+
+  const hadInitialItems = Boolean(entry && entry.items.length > 0);
+  const removedAllInitialItems = hadInitialItems && items.length === 0;
 
   const updateItem = (idx: number, patch: Partial<FoodItem>) => {
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -40,88 +71,273 @@ export function EditMealDrawer({ entry, onClose, onSaved }: EditMealDrawerProps)
     );
   };
 
+  const handleAddManualDish = () => {
+    setItems((prev) => [
+      ...prev,
+      {
+        id: crypto.randomUUID(),
+        name: "",
+        portionDescription: "1 serving",
+        source: "manual",
+        confidence: 1,
+        nutrients: emptyNutrientProfile(),
+      },
+    ]);
+  };
+
+  const handleRemoveItem = (idx: number) => {
+    setItems((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleSave = async () => {
+    if (!entry || removedAllInitialItems) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (!hadInitialItems && items.length === 0) {
+        await updateQueuedMealEntry(entry.id, {
+          text: mealText,
+          restaurant: restaurant.trim() || undefined,
+          mealSlot,
+        });
+      } else {
+        await updateEntryManualTotals(entry.id, items, {
+          text: mealText,
+          restaurant: restaurant.trim() || undefined,
+          mealSlot,
+        });
+      }
+      await onSaved();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save changes.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!entry) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteMealEntry(entry.id);
+      await onSaved();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete meal.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <SlideOverDrawer
       open={Boolean(entry)}
       onClose={onClose}
-      title="Edit Meal Details"
-      subtitle="Fine-tune any dish name, portion, or nutrition value."
+      title={hadInitialItems ? "Edit Meal Details" : "Edit Queued Meal"}
+      subtitle={
+        hadInitialItems
+          ? "Update meal details, remove or add dishes, or delete the whole meal."
+          : "Edit the meal description, restaurant, or slot before it's analyzed."
+      }
       footer={
-        <div className="flex justify-end gap-2.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={busy || !entry}
-            onClick={async () => {
-              if (!entry) return;
-              setBusy(true);
-              try {
-                await updateEntryManualTotals(entry.id, items);
-                await onSaved();
-                onClose();
-              } finally {
-                setBusy(false);
-              }
-            }}
-            className="rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
-          >
-            {busy ? "Saving..." : "Save Changes"}
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            {confirmDelete ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleDelete()}
+                  className="rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                >
+                  Confirm delete
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmDelete(false)}
+                  className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-medium text-stone-600 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300"
+                >
+                  Keep
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy || !entry}
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-300"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete meal
+              </button>
+            )}
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy || !entry || removedAllInitialItems}
+              onClick={() => void handleSave()}
+              className="rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
+            >
+              {busy ? "Saving..." : "Save Changes"}
+            </button>
+          </div>
         </div>
       }
     >
-      <div className="space-y-4">
-        {items.map((item, idx) => (
-          <div
-            key={item.id}
-            className="space-y-3 rounded-2xl border border-stone-200 bg-[#FAF8F5] p-4 dark:border-stone-800 dark:bg-stone-900/70"
-          >
-            <div className="space-y-2">
-              <label className="block text-[11px] font-medium text-stone-500">Dish name</label>
-              <input
-                value={item.name}
-                onChange={(e) => updateItem(idx, { name: e.target.value })}
-                className="w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm font-medium text-stone-900 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
-              />
-            </div>
-            <div className="space-y-2">
-              <label className="block text-[11px] font-medium text-stone-500">Portion</label>
-              <input
-                value={item.portionDescription}
-                onChange={(e) => updateItem(idx, { portionDescription: e.target.value })}
-                className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs text-stone-700 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-200"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              {(
-                [
-                  { key: "protein_g", label: "Protein (g)" },
-                  { key: "carbs_g", label: "Carbs (g)" },
-                  { key: "sodium_mg", label: "Sodium (mg)" },
-                  { key: "calories", label: "Calories" },
-                ] as const
-              ).map(({ key, label }) => (
-                <label key={key} className="space-y-1">
-                  <span className="block text-[11px] font-medium text-stone-500">{label}</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={item.nutrients[key]}
-                    onChange={(e) => updateNutrient(idx, key, e.target.value)}
-                    className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-sm tabular-nums text-stone-900 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
-                  />
-                </label>
-              ))}
-            </div>
+      <div className="space-y-5">
+        {/* Top Meal Details (Always Editable Before & After Processing) */}
+        <div className="space-y-3 rounded-2xl border border-stone-200 bg-[#FAF8F5] p-4 dark:border-stone-800 dark:bg-stone-900/70">
+          <div className="grid grid-cols-4 gap-1 rounded-xl bg-white p-1 dark:bg-stone-950">
+            {SLOTS.map((slot) => (
+              <button
+                key={slot.id}
+                type="button"
+                onClick={() => setMealSlot(slot.id)}
+                className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
+                  mealSlot === slot.id
+                    ? "bg-teal-700 text-white"
+                    : "text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200"
+                }`}
+              >
+                {slot.label}
+              </button>
+            ))}
           </div>
-        ))}
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-medium text-stone-500">
+              Meal description
+            </label>
+            <textarea
+              rows={2}
+              value={mealText}
+              onChange={(e) => setMealText(e.target.value)}
+              placeholder="e.g., Orange chicken and half super greens"
+              className="w-full resize-none rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-medium text-stone-500">
+              Restaurant (optional)
+            </label>
+            <input
+              value={restaurant}
+              onChange={(e) => setRestaurant(e.target.value)}
+              placeholder="e.g., Panda Express"
+              className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+            />
+          </div>
+
+          {!hadInitialItems && items.length === 0 && (
+            <p className="rounded-xl bg-teal-50 px-3 py-2 text-[11px] text-teal-800 dark:bg-teal-500/10 dark:text-teal-300">
+              {entry?.status === "failed"
+                ? "Previous analysis failed — saving will re-queue this meal for your PC."
+                : "Waiting for PC analysis — your edits will be used when it runs."}
+            </p>
+          )}
+        </div>
+
+        {/* Parsed Dishes (with Remove & Add Dish) */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-stone-600 dark:text-stone-300">
+              {items.length > 0 ? `Dishes (${items.length})` : "Manual dishes (optional)"}
+            </span>
+            <button
+              type="button"
+              onClick={handleAddManualDish}
+              className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-white px-3 py-1 text-xs font-medium text-stone-700 hover:border-teal-500 hover:text-teal-700 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200"
+            >
+              <Plus className="h-3 w-3" />
+              Add dish
+            </button>
+          </div>
+
+          {removedAllInitialItems && (
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200">
+              Remove the whole meal using <strong>Delete meal</strong>, or add a dish to save.
+            </p>
+          )}
+
+          {items.map((item, idx) => (
+            <div
+              key={item.id}
+              className="space-y-3 rounded-2xl border border-stone-200 bg-[#FAF8F5] p-4 dark:border-stone-800 dark:bg-stone-900/70"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-stone-500 dark:text-stone-400">
+                  Dish {idx + 1}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleRemoveItem(idx)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Remove item
+                </button>
+              </div>
+              <div className="space-y-2">
+                <label className="block text-[11px] font-medium text-stone-500">Dish name</label>
+                <input
+                  value={item.name}
+                  onChange={(e) => updateItem(idx, { name: e.target.value })}
+                  className="w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm font-medium text-stone-900 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="block text-[11px] font-medium text-stone-500">Portion</label>
+                <input
+                  value={item.portionDescription}
+                  onChange={(e) => updateItem(idx, { portionDescription: e.target.value })}
+                  className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs text-stone-700 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-200"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                {(
+                  [
+                    { key: "protein_g", label: "Protein (g)" },
+                    { key: "carbs_g", label: "Carbs (g)" },
+                    { key: "fat_g", label: "Fat (g)" },
+                    { key: "sodium_mg", label: "Sodium (mg)" },
+                    { key: "calories", label: "Calories" },
+                  ] as const
+                ).map(({ key, label }) => (
+                  <label key={key} className="space-y-1">
+                    <span className="block text-[11px] font-medium text-stone-500">{label}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={item.nutrients[key]}
+                      onChange={(e) => updateNutrient(idx, key, e.target.value)}
+                      className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-sm tabular-nums text-stone-900 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {error && (
+          <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+            {error}
+          </p>
+        )}
       </div>
     </SlideOverDrawer>
   );
