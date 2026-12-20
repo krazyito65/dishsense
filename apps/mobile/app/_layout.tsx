@@ -216,6 +216,7 @@ function RootNavigator() {
         }}
       >
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="auth-callback" options={{ headerShown: false }} />
         <Stack.Screen name="clarify/[id]" options={{ title: "Quick Question" }} />
       </Stack>
     </>
