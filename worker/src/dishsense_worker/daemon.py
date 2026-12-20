@@ -77,6 +77,8 @@ def build_entry_update_payload(
             }
             for q in analysis.clarifications
         ]
+    elif not has_prior_clarifications:
+        update["clarifications"] = []
     return update
 
 
@@ -171,6 +173,46 @@ def _is_user_account_approved(db: Any, uid: str) -> bool:
     """Skip processing if the accountDirectory entry exists and is not 'approved'."""
     is_approved, _ = _get_user_account_access(db, uid)
     return is_approved
+
+
+def _sync_extracted_water_log(
+    db: Any,
+    uid: str,
+    entry_id: str,
+    logged_at_utc: str,
+    water_ml: float | int | None,
+    *,
+    field_filter_cls: Any = None,
+) -> None:
+    """Idempotently upsert or remove the AI-extracted waterLog for an entry."""
+    water_col = db.collection("users").document(uid).collection("waterLogs")
+    det_id = f"ai_{entry_id}"
+
+    if field_filter_cls is not None:
+        existing_q = water_col.where(
+            filter=field_filter_cls("entryId", "==", entry_id)
+        )
+    else:
+        existing_q = water_col.where("entryId", "==", entry_id)
+
+    for existing_doc in list(existing_q.stream()):
+        doc_data = existing_doc.to_dict() or {}
+        if str(doc_data.get("source", "")) == "ai_extracted" and existing_doc.id != det_id:
+            existing_doc.reference.delete()
+
+    det_ref = water_col.document(det_id)
+    if isinstance(water_ml, int | float) and water_ml > 0:
+        det_ref.set(
+            {
+                "loggedAtUtc": logged_at_utc,
+                "amountMl": round(float(water_ml), 1),
+                "source": "ai_extracted",
+                "entryId": entry_id,
+                "note": "Extracted from meal description",
+            }
+        )
+    else:
+        det_ref.delete()
 
 
 def _write_heartbeat(db: Any, uid: str, config: WorkerConfig, decision: ReadinessDecision) -> None:
@@ -299,19 +341,24 @@ def run_batch(
                     download_blob_fn=dl_fn,
                     delete_blob_fn=del_fn,
                 )
-                snap.reference.update(update)
+                firestore_update: dict[str, Any] = {
+                    **update,
+                    "errorMessage": firestore.DELETE_FIELD,
+                }
+                if "extractedWaterMl" not in update:
+                    firestore_update["extractedWaterMl"] = firestore.DELETE_FIELD
+                if "notes" not in update:
+                    firestore_update["notes"] = firestore.DELETE_FIELD
+                snap.reference.update(firestore_update)
 
-                water_ml = update.get("extractedWaterMl")
-                if isinstance(water_ml, int | float) and water_ml > 0:
-                    db.collection("users").document(uid).collection("waterLogs").add(
-                        {
-                            "loggedAtUtc": str(data.get("loggedAtUtc") or utc_now_iso()),
-                            "amountMl": round(float(water_ml), 1),
-                            "source": "ai_extracted",
-                            "entryId": snap.id,
-                            "note": "Extracted from meal description",
-                        }
-                    )
+                _sync_extracted_water_log(
+                    db,
+                    uid,
+                    snap.id,
+                    str(data.get("loggedAtUtc") or utc_now_iso()),
+                    update.get("extractedWaterMl"),
+                    field_filter_cls=firestore.FieldFilter,
+                )
                 processed += 1
             except Exception as exc:
                 logger.exception("Failed processing entry %s: %s", snap.id, exc)

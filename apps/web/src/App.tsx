@@ -17,7 +17,7 @@ import {
   Sun,
   UtensilsCrossed,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { OAUTH_PROVIDER_REGISTRY } from "./auth/AuthProviderRegistry.js";
 import {
   AppDisclaimerFooter,
@@ -80,6 +80,7 @@ export function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const viewerTimeZone = getViewerTimeZone();
   const [selectedDay, setSelectedDay] = useState<string>(() => todayLocalDayKey(viewerTimeZone));
+  const refreshSeqRef = useRef(0);
 
   useEffect(() => {
     applyTheme(theme);
@@ -90,8 +91,11 @@ export function App() {
   };
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     const next = await loadCurrentSnapshot();
-    setSnapshot(next);
+    if (seq === refreshSeqRef.current) {
+      setSnapshot(next);
+    }
   }, []);
 
   useEffect(() => {
@@ -135,8 +139,16 @@ export function App() {
 
   if (!snapshot) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#FAF8F5] text-sm text-stone-500 dark:bg-[#141210] dark:text-stone-400">
-        Loading DishSense...
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAF8F5] px-4 text-center dark:bg-[#141210]">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-50 text-teal-700 shadow-xs dark:bg-teal-500/15 dark:text-teal-300">
+          <UtensilsCrossed className="h-6 w-6" />
+        </div>
+        <h1 className="mt-4 text-lg font-bold tracking-tight text-stone-900 dark:text-stone-50">
+          DishSense
+        </h1>
+        <p className="mt-1.5 animate-pulse text-xs text-stone-500 dark:text-stone-400">
+          Opening your journal...
+        </p>
       </div>
     );
   }
@@ -576,7 +588,11 @@ export function App() {
             <SettingsAndSharesPage profile={profile} mode={snapshot.mode} onRefresh={refresh} />
           )}
           {activeTab === "admin" && isAdmin && (
-            <AdminPage currentUid={profile.uid} viewerTimeZone={viewerTimeZone} />
+            <AdminPage
+              currentUid={profile.uid}
+              viewerTimeZone={viewerTimeZone}
+              onRefresh={refresh}
+            />
           )}
         </main>
 

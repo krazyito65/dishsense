@@ -8,6 +8,7 @@ import {
   Ban,
   CheckCircle2,
   Lock,
+  RefreshCw,
   Shield,
   ShieldCheck,
   Trash2,
@@ -25,6 +26,7 @@ import {
 interface AdminPageProps {
   currentUid: string;
   viewerTimeZone: string;
+  onRefresh?: () => Promise<void>;
 }
 
 function statusPillClass(status: AccountDirectoryEntry["accountStatus"]): string {
@@ -40,12 +42,14 @@ function statusPillClass(status: AccountDirectoryEntry["accountStatus"]): string
   }
 }
 
-export function AdminPage({ currentUid, viewerTimeZone }: AdminPageProps) {
+export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPageProps) {
   const [overview, setOverview] = useState<AdminOverviewPayload | null>(null);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<UserRole>("member");
   const [inviteNote, setInviteNote] = useState("");
   const [wipeOnBan, setWipeOnBan] = useState(false);
+  const [skipUserEdited, setSkipUserEdited] = useState(true);
+  const [confirmBackfill, setConfirmBackfill] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +78,35 @@ export function AdminPage({ currentUid, viewerTimeZone }: AdminPageProps) {
       setMsg(successText);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Action failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBackfill = async () => {
+    setBusy(true);
+    setMsg(null);
+    setError(null);
+    try {
+      const next = await invokeAdminAction({
+        action: "backfill_all_entries",
+        skipUserEdited,
+      });
+      setOverview(next);
+      setConfirmBackfill(false);
+      const summary = next.backfill;
+      if (summary) {
+        const mealWord = summary.queuedCount === 1 ? "meal" : "meals";
+        const accountWord = summary.accountCount === 1 ? "account" : "accounts";
+        setMsg(
+          `Queued ${summary.queuedCount} ${mealWord} across ${summary.accountCount} ${accountWord} for idle-time analysis (${summary.skippedEditedCount} manually edited skipped).`,
+        );
+      } else {
+        setMsg("Backfill queued for idle-time analysis.");
+      }
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Backfill failed.");
     } finally {
       setBusy(false);
     }
@@ -276,6 +309,67 @@ export function AdminPage({ currentUid, viewerTimeZone }: AdminPageProps) {
             ))}
           </div>
         )}
+      </section>
+
+      {/* Data Maintenance — Zero-Knowledge Backfill */}
+      <section className="soft-card space-y-4 rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <RefreshCw className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+              <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
+                Data Maintenance — Backfill All Meals
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
+              Re-queues completed and failed meals across all approved accounts for idle-time PC
+              analysis without exposing anyone&apos;s logs.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200/80 bg-[#FAF8F5] p-4 dark:border-stone-800 dark:bg-[#24201C]">
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-stone-700 dark:text-stone-200">
+            <input
+              type="checkbox"
+              checked={skipUserEdited}
+              onChange={(e) => setSkipUserEdited(e.target.checked)}
+              className="accent-teal-700"
+            />
+            Skip manually edited meals
+          </label>
+
+          {confirmBackfill ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleBackfill()}
+                className="rounded-xl bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+              >
+                Confirm Backfill
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmBackfill(false)}
+                className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-medium text-stone-600 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmBackfill(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Queue Backfill
+            </button>
+          )}
+        </div>
       </section>
 
       {/* Account Directory */}

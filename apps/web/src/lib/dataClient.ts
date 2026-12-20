@@ -64,11 +64,18 @@ export interface AppSnapshot {
   demoPersona?: DemoPreviewPersona;
 }
 
+export interface BackfillSummary {
+  queuedCount: number;
+  skippedEditedCount: number;
+  accountCount: number;
+}
+
 export interface AdminOverviewPayload {
   enrollment: EnrollmentConfig;
   accounts: AccountDirectoryEntry[];
   invites: PreApprovedInvite[];
   bannedCount: number;
+  backfill?: BackfillSummary;
 }
 
 export type ClientAdminAction =
@@ -76,6 +83,7 @@ export type ClientAdminAction =
   | { action: "set_enrollment_mode"; enrollmentMode: EnrollmentMode }
   | { action: "create_invite"; email: string; assignRole?: UserRole; note?: string }
   | { action: "revoke_invite"; inviteId: string }
+  | { action: "backfill_all_entries"; skipUserEdited?: boolean }
   | { action: "set_role"; targetUid: string; role: UserRole }
   | { action: "approve_account"; targetUid: string }
   | { action: "disable_account"; targetUid: string; reason?: string }
@@ -537,6 +545,7 @@ function defaultProfileForUser(user: User): UserProfile {
 function executeDemoAdminAction(req: ClientAdminAction): AdminOverviewPayload {
   const store = loadDemoStore();
   const nowUtc = nowUtcIso();
+  let backfill: BackfillSummary | undefined;
   const activeAdmins = () =>
     store.accountDirectory.filter((a) => a.role === "admin" && a.accountStatus === "approved").length;
 
@@ -562,6 +571,28 @@ function executeDemoAdminAction(req: ClientAdminAction): AdminOverviewPayload {
     });
   } else if (req.action === "revoke_invite") {
     store.invites = store.invites.filter((i) => i.id !== req.inviteId);
+  } else if (req.action === "backfill_all_entries") {
+    const skipUserEdited = req.skipUserEdited !== false;
+    let queuedCount = 0;
+    let skippedEditedCount = 0;
+    for (const entry of store.entries) {
+      if (entry.status !== "completed" && entry.status !== "failed") continue;
+      if (skipUserEdited && entry.userEdited) {
+        skippedEditedCount += 1;
+        continue;
+      }
+      entry.status = "queued";
+      entry.forceProcess = false;
+      delete entry.errorMessage;
+      if (!skipUserEdited) {
+        entry.userEdited = false;
+      }
+      queuedCount += 1;
+    }
+    const accountCount = store.accountDirectory.filter(
+      (a) => a.accountStatus === "approved",
+    ).length;
+    backfill = { queuedCount, skippedEditedCount, accountCount };
   } else if (req.action !== "get_overview") {
     const idx = store.accountDirectory.findIndex((a) => a.uid === req.targetUid);
     if (idx === -1) throw new Error("Account not found.");
@@ -619,6 +650,7 @@ function executeDemoAdminAction(req: ClientAdminAction): AdminOverviewPayload {
     accounts: [...store.accountDirectory],
     invites: [...store.invites],
     bannedCount: store.bannedKeys.length,
+    ...(backfill ? { backfill } : {}),
   };
 }
 
@@ -642,9 +674,12 @@ export async function invokeAdminAction(req: ClientAdminAction): Promise<AdminOv
     const err = (await resp.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error ?? `Admin action failed (${resp.status}).`);
   }
-  const body = (await resp.json()) as Partial<AdminOverviewPayload>;
+  const body = (await resp.json()) as Partial<AdminOverviewPayload> & {
+    backfill?: BackfillSummary;
+  };
   if (req.action !== "get_overview" && !body.accounts) {
-    return invokeAdminAction({ action: "get_overview" });
+    const overview = await invokeAdminAction({ action: "get_overview" });
+    return body.backfill ? { ...overview, backfill: body.backfill } : overview;
   }
   return body as AdminOverviewPayload;
 }
@@ -688,6 +723,9 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
   }
 
   const { auth, db } = getFirebaseServices();
+  if (typeof auth.authStateReady === "function") {
+    await auth.authStateReady();
+  }
   const current = auth.currentUser;
   const fallbackEnrollment: EnrollmentConfig = {
     enrollmentMode: "invite_only",
@@ -714,7 +752,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
   }
 
   // Always run atomic first-user bootstrap / enrollment gate check first
-  const idToken = await current.getIdToken(true);
+  const idToken = await current.getIdToken();
   const unavailableSnapshot: AppSnapshot = {
     mode: "firebase",
     user: null,
@@ -866,7 +904,20 @@ export function subscribeAuth(cb: () => void): () => void {
     return () => {};
   }
   const { auth } = getFirebaseServices();
-  return onAuthStateChanged(auth, () => cb());
+  let initialized = false;
+  let lastUid: string | null = null;
+  return onAuthStateChanged(auth, (user) => {
+    const nextUid = user?.uid ?? null;
+    if (!initialized) {
+      initialized = true;
+      lastUid = nextUid;
+      return;
+    }
+    if (nextUid !== lastUid) {
+      lastUid = nextUid;
+      cb();
+    }
+  });
 }
 
 export async function signInWithOAuth(providerId: string): Promise<void> {
@@ -1097,6 +1148,67 @@ export async function triggerProcessNow(entryId: string): Promise<void> {
     status: "queued",
     forceProcess: true,
   });
+}
+
+export async function requeueMealEntry(
+  entryId: string,
+  options?: {
+    forceProcess?: boolean;
+    meta?: { text?: string; restaurant?: string; mealSlot?: MealSlot };
+  },
+): Promise<void> {
+  const cleanText =
+    options?.meta?.text !== undefined ? options.meta.text.trim() : undefined;
+  const cleanRestaurant =
+    options?.meta?.restaurant !== undefined
+      ? options.meta.restaurant.trim() || undefined
+      : undefined;
+
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    const target = store.entries.find((e) => e.id === entryId);
+    if (!target) return;
+    target.status = "queued";
+    target.forceProcess = Boolean(options?.forceProcess) && isDemoStoreAdmin(store);
+    target.userEdited = false;
+    delete target.errorMessage;
+    if (options?.meta?.mealSlot) target.mealSlot = options.meta.mealSlot;
+    if (options?.meta && ("text" in options.meta || "restaurant" in options.meta)) {
+      target.rawInput = stripUndefined({
+        ...target.rawInput,
+        ...(options.meta.text !== undefined ? { text: cleanText } : {}),
+        ...("restaurant" in options.meta ? { restaurant: cleanRestaurant } : {}),
+      });
+    }
+    saveDemoStore(store);
+    return;
+  }
+
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  const refDoc = doc(db, "users", uid, "entries", entryId);
+  const payload: Record<string, unknown> = {
+    status: "queued",
+    forceProcess: Boolean(options?.forceProcess),
+    userEdited: false,
+    errorMessage: deleteField(),
+  };
+  if (options?.meta?.mealSlot) {
+    payload.mealSlot = options.meta.mealSlot;
+  }
+  if (options?.meta && ("text" in options.meta || "restaurant" in options.meta)) {
+    const snap = await getDoc(refDoc);
+    if (snap.exists()) {
+      const existing = snap.data() as FoodEntry;
+      payload.rawInput = stripUndefined({
+        ...existing.rawInput,
+        ...(options.meta.text !== undefined ? { text: cleanText } : {}),
+        ...("restaurant" in options.meta ? { restaurant: cleanRestaurant } : {}),
+      });
+    }
+  }
+  await updateDoc(refDoc, payload);
 }
 
 export async function answerClarification(

@@ -211,11 +211,18 @@ export async function handleBootstrapAccountSession(
 
 // --- Zero-Knowledge Admin Management (NO read access to /users/{uid}/** content!) ---
 
+export interface BackfillSummary {
+  queuedCount: number;
+  skippedEditedCount: number;
+  accountCount: number;
+}
+
 export type AdminActionRequest =
   | { action: "get_overview" }
   | { action: "set_enrollment_mode"; enrollmentMode: EnrollmentMode }
   | { action: "create_invite"; email: string; assignRole?: UserRole; note?: string }
   | { action: "revoke_invite"; inviteId: string }
+  | { action: "backfill_all_entries"; skipUserEdited?: boolean }
   | { action: "set_role"; targetUid: string; role: UserRole }
   | { action: "approve_account"; targetUid: string }
   | { action: "disable_account"; targetUid: string; reason?: string }
@@ -253,6 +260,11 @@ export interface AdminGovernanceDeps {
   recursiveDeleteUserDoc: (uid: string) => Promise<void>;
   deleteStoragePrefix: (prefix: string) => Promise<void>;
   deleteAuthUser: (uid: string) => Promise<void>;
+  // Blind backfill helper (re-queues qualifying entries for idle-time processing without returning user content)
+  backfillApprovedEntries: (
+    approvedUids: string[],
+    options: { skipUserEdited: boolean },
+  ) => Promise<BackfillSummary>;
 }
 
 function countActiveApprovedAdmins(accounts: readonly AccountDirectoryEntry[]): number {
@@ -326,6 +338,16 @@ export async function handleAdminAction(
   if (req.action === "revoke_invite") {
     await deps.deleteInvite(req.inviteId);
     return { status: 200, body: { revoked: true, inviteId: req.inviteId } };
+  }
+
+  if (req.action === "backfill_all_entries") {
+    const skipUserEdited = req.skipUserEdited !== false;
+    const allAccountsForBackfill = await deps.listAccounts();
+    const approvedUids = allAccountsForBackfill
+      .filter((a) => a.accountStatus === "approved")
+      .map((a) => a.uid);
+    const backfill = await deps.backfillApprovedEntries(approvedUids, { skipUserEdited });
+    return { status: 200, body: { backfill } };
   }
 
   const target = await deps.getAccountDirectoryEntry(req.targetUid);

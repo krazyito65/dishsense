@@ -12,6 +12,7 @@ import {
   invokeAdminAction,
   loadDemoStore,
   queueMealEntry,
+  requeueMealEntry,
   revokeShareLink,
   setDemoPreviewPersona,
   triggerProcessNow,
@@ -229,5 +230,93 @@ describe("Web Helpers, Demo Sandbox & Admin Governance", () => {
 
     await deleteWaterLog(water.id);
     expect(loadDemoStore().waterLogs.find((w) => w.id === water.id)).toBeUndefined();
+  });
+
+  it("requeues individual meals respecting admin-only forceProcess and runs zero-knowledge backfill", async () => {
+    clearDemoStore();
+    setDemoPreviewPersona("member");
+
+    const entry = await queueMealEntry({
+      text: "16oz coke",
+      restaurant: "Local Diner",
+      mealSlot: "lunch",
+      barcodes: [],
+    });
+    await updateEntryManualTotals(entry.id, [
+      {
+        id: "m1",
+        name: "Coca-Cola",
+        portionDescription: "16 fl oz",
+        source: "manual",
+        confidence: 1,
+        nutrients: {
+          calories: 190,
+          protein_g: 0,
+          carbs_g: 52,
+          fat_g: 0,
+          sodium_mg: 55,
+          fiber_g: 0,
+          sugar_g: 52,
+          net_carbs_g: 52,
+          saturated_fat_g: 0,
+          cholesterol_mg: 0,
+        },
+      },
+    ]);
+
+    // Member attempting forceProcess: true is clamped to false
+    await requeueMealEntry(entry.id, {
+      forceProcess: true,
+      meta: { text: "16oz Coca-Cola Classic", restaurant: undefined, mealSlot: "snack" },
+    });
+    let updated = loadDemoStore().entries.find((e) => e.id === entry.id)!;
+    expect(updated.status).toBe("queued");
+    expect(updated.forceProcess).toBe(false);
+    expect(updated.userEdited).toBe(false);
+    expect(updated.rawInput.text).toBe("16oz Coca-Cola Classic");
+    expect("restaurant" in updated.rawInput).toBe(false);
+    expect(updated.mealSlot).toBe("snack");
+
+    // Admin can request forceProcess: true on individual re-process
+    setDemoPreviewPersona("admin");
+    await requeueMealEntry(entry.id, { forceProcess: true });
+    updated = loadDemoStore().entries.find((e) => e.id === entry.id)!;
+    expect(updated.forceProcess).toBe(true);
+
+    // Mark demo-e1 as manually edited and test backfill_all_entries with skipUserEdited: true
+    const store = loadDemoStore();
+    const e1 = store.entries.find((e) => e.id === "demo-e1")!;
+    e1.userEdited = true;
+    const e2 = store.entries.find((e) => e.id === "demo-e2")!;
+    e2.status = "failed";
+    e2.errorMessage = "Temporary error";
+    const completedCountBefore = store.entries.filter(
+      (e) => e.status === "completed" || e.status === "failed",
+    ).length;
+    // Save via localStorage-backed updateEntryManualTotals or store write
+    await updateEntryManualTotals("demo-e1", e1.items);
+
+    const skippedOverview = await invokeAdminAction({
+      action: "backfill_all_entries",
+      skipUserEdited: true,
+    });
+    expect("entries" in skippedOverview).toBe(false);
+    expect("waterLogs" in skippedOverview).toBe(false);
+    expect(skippedOverview.backfill?.skippedEditedCount).toBe(1);
+    expect(skippedOverview.backfill?.queuedCount).toBe(completedCountBefore - 1);
+    expect(loadDemoStore().entries.find((e) => e.id === "demo-e1")?.status).toBe("completed");
+    expect(loadDemoStore().entries.find((e) => e.id === "demo-e4")?.forceProcess).toBe(false);
+
+    // Re-running with skipUserEdited: false queues the manually edited entry and resets userEdited
+    const includeEditedOverview = await invokeAdminAction({
+      action: "backfill_all_entries",
+      skipUserEdited: false,
+    });
+    expect(includeEditedOverview.backfill?.queuedCount).toBe(1);
+    expect(includeEditedOverview.backfill?.skippedEditedCount).toBe(0);
+    const reloadedE1 = loadDemoStore().entries.find((e) => e.id === "demo-e1")!;
+    expect(reloadedE1.status).toBe("queued");
+    expect(reloadedE1.userEdited).toBe(false);
+    expect(reloadedE1.forceProcess).toBe(false);
   });
 });

@@ -5,10 +5,11 @@ import {
   type FoodItem,
   type MealSlot,
 } from "@dishsense/shared";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   deleteMealEntry,
+  requeueMealEntry,
   updateEntryManualTotals,
   updateQueuedMealEntry,
 } from "../lib/dataClient.js";
@@ -16,6 +17,7 @@ import { SlideOverDrawer } from "./SlideOverDrawer.js";
 
 interface EditMealDrawerProps {
   entry: FoodEntry | null;
+  canForceProcess?: boolean;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }
@@ -27,7 +29,12 @@ const SLOTS: readonly { id: MealSlot; label: string }[] = [
   { id: "snack", label: "Snack" },
 ];
 
-export function EditMealDrawer({ entry, onClose, onSaved }: EditMealDrawerProps) {
+export function EditMealDrawer({
+  entry,
+  canForceProcess = false,
+  onClose,
+  onSaved,
+}: EditMealDrawerProps) {
   const [mealSlot, setMealSlot] = useState<MealSlot>("lunch");
   const [mealText, setMealText] = useState("");
   const [restaurant, setRestaurant] = useState("");
@@ -126,6 +133,28 @@ export function EditMealDrawer({ entry, onClose, onSaved }: EditMealDrawerProps)
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete meal.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReanalyze = async (forceProcess: boolean) => {
+    if (!entry) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await requeueMealEntry(entry.id, {
+        forceProcess,
+        meta: {
+          text: mealText,
+          restaurant: restaurant.trim() || undefined,
+          mealSlot,
+        },
+      });
+      await onSaved();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not re-queue meal.");
     } finally {
       setBusy(false);
     }
@@ -247,6 +276,31 @@ export function EditMealDrawer({ entry, onClose, onSaved }: EditMealDrawerProps)
                 ? "Previous analysis failed — saving will re-queue this meal for your PC."
                 : "Waiting for PC analysis — your edits will be used when it runs."}
             </p>
+          )}
+
+          {entry && entry.status !== "queued" && entry.status !== "processing" && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-stone-200/80 pt-3 dark:border-stone-800">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleReanalyze(false)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:border-teal-500 hover:text-teal-700 disabled:opacity-50 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-200"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Re-analyze (idle queue)
+              </button>
+              {canForceProcess && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleReanalyze(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Re-analyze now
+                </button>
+              )}
+            </div>
           )}
         </div>
 

@@ -260,6 +260,7 @@ describe("First-User Admin Bootstrap & Admin Governance", () => {
     const authUsers = new Set<string>();
     const userContent = new Set<string>();
     const storagePrefixesWiped: string[] = [];
+    const backfillCalls: Array<{ approvedUids: string[]; skipUserEdited: boolean }> = [];
     let inviteSeq = 0;
 
     const bootstrapDeps = {
@@ -337,9 +338,30 @@ describe("First-User Admin Bootstrap & Admin Governance", () => {
       deleteAuthUser: async (uid: string) => {
         authUsers.delete(uid);
       },
+      backfillApprovedEntries: async (
+        approvedUids: string[],
+        options: { skipUserEdited: boolean },
+      ) => {
+        backfillCalls.push({ approvedUids, skipUserEdited: options.skipUserEdited });
+        return {
+          queuedCount: approvedUids.length * 2,
+          skippedEditedCount: options.skipUserEdited ? approvedUids.length : 0,
+          accountCount: approvedUids.length,
+        };
+      },
     };
 
-    return { bootstrapDeps, adminDeps, accounts, bans, authDisabled, authUsers, userContent, storagePrefixesWiped };
+    return {
+      bootstrapDeps,
+      adminDeps,
+      accounts,
+      bans,
+      authDisabled,
+      authUsers,
+      userContent,
+      storagePrefixesWiped,
+      backfillCalls,
+    };
   }
 
   it("bootstraps first user as admin in invite_only mode, gates subsequent users, supports invites & open mode", async () => {
@@ -490,5 +512,81 @@ describe("First-User Admin Bootstrap & Admin Governance", () => {
     expect(deleted.status).toBe(200);
     expect(env.accounts.has("user-2")).toBe(false);
     expect(env.authUsers.has("user-2")).toBe(false);
+  });
+
+  it("supports admin-only zero-knowledge backfill across approved accounts only", async () => {
+    const env = createInMemoryGovernance();
+    await handleBootstrapAccountSession(env.bootstrapDeps, {
+      uid: "owner-1",
+      sign_in_provider: "google.com",
+      email: "owner@example.invalid",
+      providers: ["google.com"],
+    });
+    await handleBootstrapAccountSession(env.bootstrapDeps, {
+      uid: "pending-2",
+      sign_in_provider: "google.com",
+      email: "pending@example.invalid",
+      providers: ["google.com"],
+    });
+    await handleAdminAction(env.adminDeps, "owner-1", {
+      action: "create_invite",
+      email: "member@example.invalid",
+      assignRole: "member",
+    });
+    await handleBootstrapAccountSession(env.bootstrapDeps, {
+      uid: "member-3",
+      sign_in_provider: "google.com",
+      email: "member@example.invalid",
+      providers: ["google.com"],
+    });
+    await handleAdminAction(env.adminDeps, "owner-1", {
+      action: "create_invite",
+      email: "disabled@example.invalid",
+      assignRole: "member",
+    });
+    await handleBootstrapAccountSession(env.bootstrapDeps, {
+      uid: "disabled-4",
+      sign_in_provider: "google.com",
+      email: "disabled@example.invalid",
+      providers: ["google.com"],
+    });
+    await handleAdminAction(env.adminDeps, "owner-1", {
+      action: "disable_account",
+      targetUid: "disabled-4",
+    });
+
+    // Non-admin rejected
+    const forbidden = await handleAdminAction(env.adminDeps, "member-3", {
+      action: "backfill_all_entries",
+    });
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.error).toBe("ADMIN_REQUIRED");
+
+    // Default skipUserEdited: true, approved accounts only, aggregate counts only
+    const defaultRun = await handleAdminAction(env.adminDeps, "owner-1", {
+      action: "backfill_all_entries",
+    });
+    expect(defaultRun.status).toBe(200);
+    expect(Object.keys(defaultRun.body)).toEqual(["backfill"]);
+    expect(defaultRun.body.backfill).toEqual({
+      queuedCount: 4,
+      skippedEditedCount: 2,
+      accountCount: 2,
+    });
+    expect(env.backfillCalls[0]?.approvedUids.sort()).toEqual(["member-3", "owner-1"]);
+    expect(env.backfillCalls[0]?.skipUserEdited).toBe(true);
+
+    // Explicit skipUserEdited: false
+    const includeEdited = await handleAdminAction(env.adminDeps, "owner-1", {
+      action: "backfill_all_entries",
+      skipUserEdited: false,
+    });
+    expect(includeEdited.status).toBe(200);
+    expect(includeEdited.body.backfill).toEqual({
+      queuedCount: 4,
+      skippedEditedCount: 0,
+      accountCount: 2,
+    });
+    expect(env.backfillCalls[1]?.skipUserEdited).toBe(false);
   });
 });

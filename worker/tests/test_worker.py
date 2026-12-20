@@ -322,6 +322,19 @@ def test_clarification_state_transitions() -> None:
     second_pass = build_entry_update_payload(analysis, has_prior_clarifications=True)
     assert second_pass["status"] == "completed"
 
+    reanalyzed = build_entry_update_payload(
+        MealAnalysisResponse(
+            items=analysis.items,
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=None,
+            notes=None,
+        ),
+        has_prior_clarifications=False,
+    )
+    assert reanalyzed["status"] == "completed"
+    assert reanalyzed["clarifications"] == []
+
 
 def test_faster_whisper_imports_and_vad_fallback(tmp_path: Path, monkeypatch: Any) -> None:
     import sys
@@ -579,3 +592,110 @@ def test_usda_branded_total_sugars_kcal_and_serving_scaling(tmp_path: Path) -> N
     assert hits[0].nutrients_per_serving.sugar_g == 39.0
     assert hits[0].nutrients_per_serving.carbs_g == 39.0
     assert hits[0].nutrients_per_serving.sodium_mg == 45.1
+
+
+def test_sync_extracted_water_log_is_idempotent_and_cleans_legacy_duplicates() -> None:
+    from dishsense_worker.daemon import _sync_extracted_water_log
+
+    store: dict[str, dict[str, Any]] = {
+        "legacy-ai-1": {
+            "entryId": "e-1",
+            "source": "ai_extracted",
+            "amountMl": 500.0,
+        },
+        "legacy-ai-2": {
+            "entryId": "e-1",
+            "source": "ai_extracted",
+            "amountMl": 500.0,
+        },
+        "manual-1": {
+            "entryId": "e-1",
+            "source": "quick_add",
+            "amountMl": 473.2,
+        },
+        "other-entry-ai": {
+            "entryId": "e-2",
+            "source": "ai_extracted",
+            "amountMl": 300.0,
+        },
+    }
+
+    class FakeRef:
+        def __init__(self, doc_id: str) -> None:
+            self.id = doc_id
+
+        def set(self, payload: dict[str, Any]) -> None:
+            store[self.id] = dict(payload)
+
+        def delete(self) -> None:
+            store.pop(self.id, None)
+
+    class FakeSnap:
+        def __init__(self, doc_id: str) -> None:
+            self.id = doc_id
+            self.reference = FakeRef(doc_id)
+
+        def to_dict(self) -> dict[str, Any]:
+            return store[self.id]
+
+    class FakeQuery:
+        def __init__(self, field: str, op: str, value: Any) -> None:
+            self._field = field
+            self._op = op
+            self._value = value
+
+        def stream(self) -> list[FakeSnap]:
+            return [
+                FakeSnap(doc_id)
+                for doc_id, data in list(store.items())
+                if self._op == "==" and data.get(self._field) == self._value
+            ]
+
+    class FakeWaterCol:
+        def where(self, field: str, op: str, value: Any) -> FakeQuery:
+            return FakeQuery(field, op, value)
+
+        def document(self, doc_id: str) -> FakeRef:
+            return FakeRef(doc_id)
+
+    class FakeUserDoc:
+        def collection(self, name: str) -> FakeWaterCol:
+            assert name == "waterLogs"
+            return FakeWaterCol()
+
+    class FakeUsersCol:
+        def document(self, _uid: str) -> FakeUserDoc:
+            return FakeUserDoc()
+
+    class FakeDb:
+        def collection(self, name: str) -> FakeUsersCol:
+            assert name == "users"
+            return FakeUsersCol()
+
+    db = FakeDb()
+
+    # 1. Upsert deterministic ai_e-1, remove legacy ai_extracted docs, keep manual/other entries
+    _sync_extracted_water_log(db, "u1", "e-1", "2026-12-20T01:00:00.000Z", 591.46)
+    assert "legacy-ai-1" not in store
+    assert "legacy-ai-2" not in store
+    assert "manual-1" in store
+    assert "other-entry-ai" in store
+    assert store["ai_e-1"]["amountMl"] == 591.5
+    assert store["ai_e-1"]["source"] == "ai_extracted"
+    assert store["ai_e-1"]["entryId"] == "e-1"
+
+    # 2. Re-running updates ai_e-1 in place without adding duplicates
+    _sync_extracted_water_log(db, "u1", "e-1", "2026-12-20T01:00:00.000Z", 600.0)
+    ai_docs_for_e1 = [
+        k
+        for k, v in store.items()
+        if v.get("entryId") == "e-1" and v.get("source") == "ai_extracted"
+    ]
+    assert ai_docs_for_e1 == ["ai_e-1"]
+    assert store["ai_e-1"]["amountMl"] == 600.0
+
+    # 3. Removing water (None or 0) deletes ai_e-1 while preserving manual & other entries
+    _sync_extracted_water_log(db, "u1", "e-1", "2026-12-20T01:00:00.000Z", None)
+    assert "ai_e-1" not in store
+    assert "manual-1" in store
+    assert "other-entry-ai" in store

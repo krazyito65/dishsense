@@ -10,7 +10,7 @@ import {
 } from "@dishsense/shared";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { FieldValue, getFirestore, type Query } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, type DocumentReference, type Query } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { onDocumentUpdated, onDocumentWritten } from "firebase-functions/v2/firestore";
 import { onRequest } from "firebase-functions/v2/https";
@@ -321,6 +321,47 @@ export const adminManageAccounts = onRequest({ region: REGION, cors: true }, asy
       async deleteAuthUser(uid) {
         await auth.revokeRefreshTokens(uid);
         await auth.deleteUser(uid);
+      },
+      async backfillApprovedEntries(approvedUids, { skipUserEdited }) {
+        const refsToQueue: DocumentReference[] = [];
+        let skippedEditedCount = 0;
+
+        for (const uid of approvedUids) {
+          const snap = await db
+            .collection("users")
+            .doc(uid)
+            .collection("entries")
+            .where("status", "in", ["completed", "failed"])
+            .get();
+
+          for (const entryDoc of snap.docs) {
+            if (skipUserEdited && Boolean(entryDoc.data().userEdited)) {
+              skippedEditedCount += 1;
+              continue;
+            }
+            refsToQueue.push(entryDoc.ref);
+          }
+        }
+
+        const chunkSize = 400;
+        for (let i = 0; i < refsToQueue.length; i += chunkSize) {
+          const batch = db.batch();
+          for (const refDoc of refsToQueue.slice(i, i + chunkSize)) {
+            batch.update(refDoc, {
+              status: "queued",
+              forceProcess: false,
+              errorMessage: FieldValue.delete(),
+              ...(!skipUserEdited ? { userEdited: false } : {}),
+            });
+          }
+          await batch.commit();
+        }
+
+        return {
+          queuedCount: refsToQueue.length,
+          skippedEditedCount,
+          accountCount: approvedUids.length,
+        };
       },
     },
     decoded.uid,

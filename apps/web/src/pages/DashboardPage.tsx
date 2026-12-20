@@ -20,6 +20,7 @@ import {
   Edit3,
   MessageCircleQuestion,
   Plus,
+  RotateCcw,
   Sparkles,
   Trash2,
   Utensils,
@@ -34,6 +35,7 @@ import {
   answerClarification,
   deleteMealEntry,
   deleteWaterLog,
+  requeueMealEntry,
   triggerProcessNow,
 } from "../lib/dataClient.js";
 
@@ -510,10 +512,22 @@ export function DashboardPage({
                               {entry.rawInput.restaurant && (
                                 <span>· {entry.rawInput.restaurant}</span>
                               )}
-                              {entry.status === "queued" && (
+                              {entry.status === "queued" && entry.forceProcess && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-medium text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
+                                  <Sparkles className="h-2.5 w-2.5" />
+                                  Priority · Analyzing soon
+                                </span>
+                              )}
+                              {entry.status === "queued" && !entry.forceProcess && (
                                 <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-medium text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
                                   <Sparkles className="h-2.5 w-2.5" />
                                   Saved · Analyzing on your PC
+                                </span>
+                              )}
+                              {entry.status === "processing" && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
+                                  <Sparkles className="h-2.5 w-2.5 animate-pulse" />
+                                  Analyzing on your PC...
                                 </span>
                               )}
                               {entry.status === "needs_clarification" && (
@@ -521,11 +535,16 @@ export function DashboardPage({
                                   Needs a quick detail
                                 </span>
                               )}
+                              {entry.status === "failed" && (
+                                <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-medium text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                                  Analysis failed
+                                </span>
+                              )}
                             </div>
                           </div>
 
                           <div className="flex shrink-0 items-center gap-1">
-                            {isAdmin && entry.status === "queued" && (
+                            {isAdmin && entry.status === "queued" && !entry.forceProcess && (
                               <button
                                 type="button"
                                 onClick={async () => {
@@ -535,6 +554,26 @@ export function DashboardPage({
                                 className="mr-1 text-[11px] font-semibold text-teal-700 hover:underline dark:text-teal-400"
                               >
                                 Analyze now
+                              </button>
+                            )}
+                            {entry.status !== "queued" && entry.status !== "processing" && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  try {
+                                    await requeueMealEntry(entry.id, { forceProcess: false });
+                                    await onRefresh();
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                                className="rounded-lg p-1.5 text-stone-400 hover:bg-teal-50 hover:text-teal-700 disabled:opacity-50 dark:hover:bg-teal-500/15 dark:hover:text-teal-300"
+                                title="Re-analyze in idle queue"
+                                aria-label="Re-analyze meal"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
                               </button>
                             )}
                             <button
@@ -675,6 +714,7 @@ export function DashboardPage({
 
       <EditMealDrawer
         entry={editingEntry}
+        canForceProcess={isAdmin}
         onClose={() => setEditingEntry(null)}
         onSaved={onRefresh}
       />
