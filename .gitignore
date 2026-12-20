@@ -22,8 +22,11 @@ firestore-debug.log*
 ui-debug.log*
 worker/secrets/
 worker/cache/
+apps/mobile/secrets/
 *.pem
 *.key
+*.keystore
+*.jks
 service-account*.json
 google-services.json
 GoogleService-Info.plist

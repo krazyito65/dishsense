@@ -45,6 +45,7 @@ import { AnalyticsAndDoctorReportPage } from "./pages/AnalyticsAndDoctorReportPa
 import { DashboardPage } from "./pages/DashboardPage.js";
 import { DoctorSharePage } from "./pages/DoctorSharePage.js";
 import { MobileAuthBridgePage } from "./pages/MobileAuthBridgePage.js";
+import { PrivacyPolicyPage } from "./pages/PrivacyPolicyPage.js";
 import { SettingsAndSharesPage } from "./pages/SettingsAndSharesPage.js";
 import { SharedDoctorViewPage } from "./pages/SharedDoctorViewPage.js";
 
@@ -59,6 +60,11 @@ function readInitialShareToken(): string | null {
 function isMobileAuthRoute(): boolean {
   if (typeof window === "undefined") return false;
   return window.location.pathname.replace(/\/+$/, "") === "/mobile-auth";
+}
+
+function isPrivacyRoute(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.location.pathname.replace(/\/+$/, "") === "/privacy";
 }
 
 function friendlySyncStatus(state: string): { label: string; dotClass: string } {
@@ -123,6 +129,12 @@ export function App() {
       // ignore invalid URL
     }
   };
+
+  if (isPrivacyRoute()) {
+    return (
+      <PrivacyPolicyPage theme={theme} onToggleTheme={handleToggleTheme} />
+    );
+  }
 
   if (isMobileAuthRoute()) {
     return (

@@ -47,6 +47,7 @@ const config: ExpoConfig = {
     "expo-notifications",
     "expo-speech-recognition",
     "./plugins/withRn089MainActivityFix",
+    "./plugins/withReleaseSigning",
   ],
   experiments: {
     typedRoutes: false,

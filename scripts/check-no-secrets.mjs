@@ -14,7 +14,7 @@ const FORBIDDEN_FILENAMES = [
   /service-account.*\.json$/i,
   /^google-services\.json$/i,
   /^GoogleService-Info\.plist$/i,
-  /\.(pem|key|p12|pfx)$/i,
+  /\.(pem|key|p12|pfx|keystore|jks)$/i,
 ];
 
 const SECRET_PATTERNS = [
@@ -48,7 +48,11 @@ for (const relPath of files) {
     continue;
   }
 
-  if (normalized.startsWith("worker/secrets/") || normalized.startsWith("worker/cache/")) {
+  if (
+    normalized.startsWith("worker/secrets/") ||
+    normalized.startsWith("worker/cache/") ||
+    normalized.startsWith("apps/mobile/secrets/")
+  ) {
     violations.push(`${normalized}: forbidden secret/cache directory`);
     continue;
   }

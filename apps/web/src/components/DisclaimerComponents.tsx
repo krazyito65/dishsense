@@ -116,7 +116,13 @@ export function AppDisclaimerFooter() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span>
             Apache-2.0 · Not medical advice · <strong>Not HIPAA-compliant</strong> · No data
-            security guarantee.
+            security guarantee.{" "}
+            <a
+              href="/privacy"
+              className="underline decoration-stone-300 underline-offset-2 hover:text-stone-800 dark:decoration-stone-600 dark:hover:text-stone-200"
+            >
+              Privacy Policy
+            </a>
           </span>
           <button
             type="button"
