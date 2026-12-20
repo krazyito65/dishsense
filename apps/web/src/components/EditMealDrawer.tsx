@@ -309,11 +309,15 @@ export function EditMealDrawer({ entry, onClose, onSaved }: EditMealDrawerProps)
               <div className="grid grid-cols-2 gap-2.5">
                 {(
                   [
+                    { key: "calories", label: "Calories" },
                     { key: "protein_g", label: "Protein (g)" },
                     { key: "carbs_g", label: "Carbs (g)" },
+                    { key: "sugar_g", label: "Sugar (g)" },
+                    { key: "fiber_g", label: "Fiber (g)" },
                     { key: "fat_g", label: "Fat (g)" },
+                    { key: "saturated_fat_g", label: "Sat. Fat (g)" },
                     { key: "sodium_mg", label: "Sodium (mg)" },
-                    { key: "calories", label: "Calories" },
+                    { key: "cholesterol_mg", label: "Cholesterol (mg)" },
                   ] as const
                 ).map(({ key, label }) => (
                   <label key={key} className="space-y-1">
@@ -328,6 +332,12 @@ export function EditMealDrawer({ entry, onClose, onSaved }: EditMealDrawerProps)
                     />
                   </label>
                 ))}
+                <div className="flex items-end pb-1.5 text-xs text-stone-500 dark:text-stone-400">
+                  Net Carbs:{" "}
+                  <span className="ml-1 font-semibold tabular-nums text-stone-800 dark:text-stone-100">
+                    {item.nutrients.net_carbs_g} g
+                  </span>
+                </div>
               </div>
             </div>
           ))}

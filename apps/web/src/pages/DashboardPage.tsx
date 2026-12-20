@@ -1,8 +1,10 @@
 import {
+  ALL_METRIC_KEYS,
   flOzToMl,
   formatLocalTime,
   formatSodiumValue,
   getLocalDayKey,
+  METRIC_LABELS,
   shiftDayKey,
   todayLocalDayKey,
   type FoodEntry,
@@ -305,6 +307,41 @@ export function DashboardPage({
           ))}
         </div>
 
+        {/* All Tracked Nutrients Summary Strip (non-pinned metrics) */}
+        {(() => {
+          const extraMetrics = ALL_METRIC_KEYS.filter(
+            (m) => !profile.pinnedMetrics.includes(m) && m !== "water_ml",
+          );
+          if (extraMetrics.length === 0) return null;
+          return (
+            <div className="mt-4 border-t border-stone-100 pt-3.5 dark:border-stone-800/80">
+              <div className="mb-2 text-[11px] font-medium text-stone-400">
+                All tracked nutrients today
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {extraMetrics.map((metric) => {
+                  const val = dayTotals[metric];
+                  const formatted =
+                    metric === "sodium_mg"
+                      ? formatSodiumValue(val, profile.unitPrefs.sodiumDisplay)
+                      : `${Math.round(val * 10) / 10} ${METRIC_LABELS[metric].unit}`;
+                  return (
+                    <span
+                      key={metric}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/80 bg-[#FAF8F5] px-2.5 py-1 text-[11px] text-stone-600 dark:border-stone-800 dark:bg-[#24201C] dark:text-stone-300"
+                    >
+                      <span className="text-stone-400">{METRIC_LABELS[metric].shortLabel}</span>
+                      <span className="font-semibold tabular-nums text-stone-800 dark:text-stone-100">
+                        {formatted}
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
         {quickToast && (
           <div className="mt-4 inline-flex items-center gap-2 rounded-full bg-sky-50 px-3.5 py-1.5 text-xs font-medium text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
             <Droplets className="h-3.5 w-3.5" />
@@ -580,10 +617,20 @@ export function DashboardPage({
                                   </span>
                                 </div>
                                 <div className="flex flex-wrap gap-2.5 tabular-nums text-[11px] text-stone-600 dark:text-stone-300">
+                                  <span>{Math.round(item.nutrients.calories)} kcal</span>
                                   <span className="font-medium text-teal-700 dark:text-teal-300">
                                     {item.nutrients.protein_g}g P
                                   </span>
                                   <span>{item.nutrients.carbs_g}g C</span>
+                                  <span>{item.nutrients.fat_g}g F</span>
+                                  {item.nutrients.sugar_g > 0 && (
+                                    <span className="text-amber-700 dark:text-amber-300">
+                                      {item.nutrients.sugar_g}g sugar
+                                    </span>
+                                  )}
+                                  {item.nutrients.fiber_g > 0 && (
+                                    <span>{item.nutrients.fiber_g}g fiber</span>
+                                  )}
                                   <span>
                                     {formatSodiumValue(
                                       item.nutrients.sodium_mg,

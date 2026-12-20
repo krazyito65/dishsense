@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -180,6 +181,111 @@ def lookup_barcode_openfoodfacts(
             http.close()
 
 
+_QTY_UNIT_RE = re.compile(
+    r"\b(?:\d+(?:\.\d+)?|\d+/\d+|half|quarter|single|double|large|medium|small|mini|tall|grande|venti)?"
+    r"\s*(?:fl\.?\s*oz|oz|ounces?|cups?|tbsp|tsp|tablespoons?|teaspoons?|grams?|g|kg|ml|l|liters?|lbs?|pounds?|servings?|cans?|bottles?|glasses?|bowls?|plates?|sides?|pieces?)\b",
+    re.IGNORECASE,
+)
+_LEADING_NUM_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)?|\d+/\d+)\s+", re.IGNORECASE)
+
+
+def _clean_usda_query(raw: str) -> str:
+    """Strip inline portion/container tokens so USDA matches the food instead of '16oz'."""
+    cleaned = _QTY_UNIT_RE.sub(" ", raw)
+    cleaned = _LEADING_NUM_RE.sub("", cleaned)
+    cleaned = re.sub(r"\band\s+with\b|\bwith\b", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.-")
+    return cleaned or raw.strip()
+
+
+def _extract_usda_nutrients(food: dict[str, Any]) -> tuple[NutrientValues, str]:
+    """Parse USDA foodNutrients (reported per 100g/100mL) and scale to servingSize when present."""
+    by_number: dict[str, float] = {}
+    by_name: dict[str, float] = {}
+    kcal_energy: float | None = None
+
+    for fn in food.get("foodNutrients", []):
+        if not isinstance(fn, dict):
+            continue
+        val = fn.get("value")
+        if not isinstance(val, int | float) or val < 0:
+            continue
+        fval = float(val)
+        num = str(fn.get("nutrientNumber") or "").strip()
+        name = str(fn.get("nutrientName") or "").strip().lower()
+        unit = str(fn.get("unitName") or "").strip().upper()
+
+        if num in {"208", "957", "958"} or (name == "energy" and unit == "KCAL"):
+            if unit == "KCAL" or not unit:
+                kcal_energy = fval
+            continue
+
+        if num:
+            by_number[num] = fval
+        if name:
+            by_name[name] = fval
+
+    def pick(nums: tuple[str, ...], names: tuple[str, ...]) -> float:
+        for num in nums:
+            if num in by_number:
+                return by_number[num]
+        for name in names:
+            if name in by_name:
+                return by_name[name]
+        return 0.0
+
+    raw_calories = kcal_energy if kcal_energy is not None else 0.0
+    raw_protein = pick(("203",), ("protein",))
+    raw_fat = pick(("204",), ("total lipid (fat)",))
+    raw_carbs = pick(("205",), ("carbohydrate, by difference",))
+    raw_fiber = pick(("291",), ("fiber, total dietary",))
+    raw_sugar = pick(
+        ("269",),
+        ("total sugars", "sugars, total including nlea", "sugars, total"),
+    )
+    raw_sodium = pick(("307",), ("sodium, na",))
+    raw_sat_fat = pick(("606",), ("fatty acids, total saturated",))
+    raw_chol = pick(("601",), ("cholesterol",))
+
+    serving_size = food.get("servingSize")
+    serving_unit_raw = str(food.get("servingSizeUnit") or "").strip()
+    serving_unit_lower = serving_unit_raw.lower()
+    if (
+        isinstance(serving_size, int | float)
+        and serving_size > 0
+        and serving_unit_lower in {"g", "grm", "ml", "mlt"}
+    ):
+        scale = float(serving_size) / 100.0
+        unit_label = "mL" if serving_unit_lower in {"ml", "mlt"} else "g"
+        serving_num = (
+            str(int(serving_size))
+            if float(serving_size).is_integer()
+            else f"{float(serving_size):.1f}"
+        )
+        serving_desc = f"{serving_num} {unit_label}"
+    else:
+        scale = 1.0
+        serving_desc = "100 g reference"
+
+    carbs = round(raw_carbs * scale, 1)
+    fiber = round(raw_fiber * scale, 1)
+    return (
+        NutrientValues(
+            calories=round(raw_calories * scale, 1),
+            protein_g=round(raw_protein * scale, 1),
+            carbs_g=carbs,
+            fat_g=round(raw_fat * scale, 1),
+            sodium_mg=round(raw_sodium * scale, 1),
+            fiber_g=fiber,
+            sugar_g=round(raw_sugar * scale, 1),
+            net_carbs_g=round(max(0.0, carbs - fiber), 1),
+            saturated_fat_g=round(raw_sat_fat * scale, 1),
+            cholesterol_mg=round(raw_chol * scale, 1),
+        ),
+        serving_desc,
+    )
+
+
 def search_usda_foods(
     dish_query: str,
     api_key: str | None,
@@ -188,11 +294,11 @@ def search_usda_foods(
     cache: NutritionCache | None = None,
     client: httpx.Client | None = None,
 ) -> list[GroundedFoodCandidate]:
-    query = dish_query.strip()
+    query = _clean_usda_query(dish_query)
     if not api_key or not query:
         return []
 
-    cache_key = f"usda:{query.lower()}:{page_size}"
+    cache_key = f"usda_v2:{query.lower()}:{page_size}"
     if cache is not None:
         cached = cache.get(cache_key)
         if isinstance(cached, list):
@@ -213,20 +319,7 @@ def search_usda_foods(
         for food in data.get("foods", []):
             if not isinstance(food, dict):
                 continue
-            nutrient_map: dict[str, float] = {}
-            for fn in food.get("foodNutrients", []):
-                if isinstance(fn, dict) and fn.get("nutrientName"):
-                    val = fn.get("value")
-                    if isinstance(val, int | float) and val >= 0:
-                        nutrient_map[str(fn["nutrientName"]).lower()] = float(val)
-
-            carbs = nutrient_map.get("carbohydrate, by difference", 0.0)
-            fiber = nutrient_map.get("fiber, total dietary", 0.0)
-            serving_size = food.get("servingSize")
-            serving_unit = food.get("servingSizeUnit") or "g"
-            serving_desc = (
-                f"{serving_size} {serving_unit}" if serving_size else "100 g reference"
-            )
+            nutrients, serving_desc = _extract_usda_nutrients(food)
             results.append(
                 GroundedFoodCandidate(
                     source="usda",
@@ -238,20 +331,7 @@ def search_usda_foods(
                         else None
                     ),
                     serving_description=serving_desc,
-                    nutrients_per_serving=NutrientValues(
-                        calories=round(nutrient_map.get("energy", 0.0), 1),
-                        protein_g=round(nutrient_map.get("protein", 0.0), 1),
-                        carbs_g=round(carbs, 1),
-                        fat_g=round(nutrient_map.get("total lipid (fat)", 0.0), 1),
-                        sodium_mg=round(nutrient_map.get("sodium, na", 0.0), 1),
-                        fiber_g=round(fiber, 1),
-                        sugar_g=round(nutrient_map.get("sugars, total including nlea", 0.0), 1),
-                        net_carbs_g=round(max(0.0, carbs - fiber), 1),
-                        saturated_fat_g=round(
-                            nutrient_map.get("fatty acids, total saturated", 0.0), 1
-                        ),
-                        cholesterol_mg=round(nutrient_map.get("cholesterol", 0.0), 1),
-                    ),
+                    nutrients_per_serving=nutrients,
                 )
             )
         if cache is not None:

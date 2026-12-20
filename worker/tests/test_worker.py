@@ -21,8 +21,8 @@ from dishsense_worker.ollama_pipeline import (
     AnalyzedFoodItem,
     ClarificationPrompt,
     MealAnalysisResponse,
-    NutrientValues,
     OllamaDishAnalyzer,
+    RequiredNutrientValues,
     detect_suspicious_dish_split,
 )
 from dishsense_worker.time_utils import to_utc_iso, utc_now_iso
@@ -137,6 +137,23 @@ def test_openfoodfacts_salt_to_sodium_and_cache(tmp_path: Path) -> None:
     assert calls == 1
 
 
+def _req_nutrients(**overrides: float) -> RequiredNutrientValues:
+    base = {
+        "calories": 0.0,
+        "protein_g": 0.0,
+        "carbs_g": 0.0,
+        "fat_g": 0.0,
+        "sodium_mg": 0.0,
+        "fiber_g": 0.0,
+        "sugar_g": 0.0,
+        "net_carbs_g": 0.0,
+        "saturated_fat_g": 0.0,
+        "cholesterol_mg": 0.0,
+    }
+    base.update(overrides)
+    return RequiredNutrientValues(**base)
+
+
 def test_anti_splitting_guard_detects_bad_split() -> None:
     bad = MealAnalysisResponse(
         items=[
@@ -147,7 +164,7 @@ def test_anti_splitting_guard_detects_bad_split() -> None:
                 source="ollama_estimate",
                 source_ref=None,
                 confidence=0.5,
-                nutrients=NutrientValues(),
+                nutrients=_req_nutrients(),
             ),
             AnalyzedFoodItem(
                 name="Chicken",
@@ -156,7 +173,7 @@ def test_anti_splitting_guard_detects_bad_split() -> None:
                 source="ollama_estimate",
                 source_ref=None,
                 confidence=0.5,
-                nutrients=NutrientValues(),
+                nutrients=_req_nutrients(),
             ),
         ],
         needs_clarification=False,
@@ -175,7 +192,7 @@ def test_anti_splitting_guard_detects_bad_split() -> None:
                 source="ollama_estimate",
                 source_ref=None,
                 confidence=0.9,
-                nutrients=NutrientValues(calories=490, protein_g=25, carbs_g=51, sodium_mg=820),
+                nutrients=_req_nutrients(calories=490, protein_g=25, carbs_g=51, sodium_mg=820),
             )
         ],
         needs_clarification=False,
@@ -202,8 +219,13 @@ def test_ollama_pipeline_sends_keep_alive_zero_and_evicts() -> None:
                         source="ollama_estimate",
                         source_ref=None,
                         confidence=0.88,
-                        nutrients=NutrientValues(
-                            calories=490, protein_g=25, carbs_g=51, fiber_g=2, sodium_mg=820
+                        nutrients=_req_nutrients(
+                            calories=490,
+                            protein_g=25,
+                            carbs_g=51,
+                            fiber_g=2,
+                            sugar_g=19,
+                            sodium_mg=820,
                         ),
                     )
                 ],
@@ -221,12 +243,52 @@ def test_ollama_pipeline_sends_keep_alive_zero_and_evicts() -> None:
         analyzer.evict_vram()
 
     assert res.items[0].nutrients.net_carbs_g == 49.0
+    assert res.items[0].nutrients.sugar_g == 19.0
+    schema_req = set(RequiredNutrientValues.model_json_schema()["required"])
+    assert {
+        "calories",
+        "sugar_g",
+        "fiber_g",
+        "saturated_fat_g",
+        "cholesterol_mg",
+    }.issubset(schema_req)
     assert requests_seen[0][0] == "/api/chat"
     assert requests_seen[0][1]["keep_alive"] == 0
     assert requests_seen[0][1]["options"]["repeat_penalty"] >= 1.1
     assert requests_seen[0][1]["options"]["num_predict"] == 1024
     assert requests_seen[1][0] == "/api/generate"
     assert requests_seen[1][1]["keep_alive"] == 0
+
+
+def test_ollama_calorie_sanity_guard_recomputes_zero_kcal() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Coca-Cola",
+                    restaurant=None,
+                    portion_description="16 fl oz",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.9,
+                    nutrients=_req_nutrients(
+                        calories=0.0, carbs_g=41.3, sugar_g=41.3, sodium_mg=57
+                    ),
+                )
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=None,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(description="16oz coke")
+
+    assert res.items[0].nutrients.calories == 165.0
+    assert res.items[0].nutrients.sugar_g == 41.3
 
 
 def test_clarification_state_transitions() -> None:
@@ -239,7 +301,7 @@ def test_clarification_state_transitions() -> None:
                 source="ollama_estimate",
                 source_ref=None,
                 confidence=0.6,
-                nutrients=NutrientValues(calories=220, protein_g=8, carbs_g=24, sodium_mg=750),
+                nutrients=_req_nutrients(calories=220, protein_g=8, carbs_g=24, sodium_mg=750),
             )
         ],
         needs_clarification=True,
@@ -438,3 +500,82 @@ def test_usda_search_sends_api_key_in_header_not_query(tmp_path: Path) -> None:
     assert seen_requests[0].headers.get("x-api-key") == "secret-key"
     assert "api_key" not in str(seen_requests[0].url)
     assert "secret-key" not in str(seen_requests[0].url)
+
+
+def test_usda_branded_total_sugars_kcal_and_serving_scaling(tmp_path: Path) -> None:
+    from dishsense_worker.nutrition_grounding import _clean_usda_query, search_usda_foods
+
+    assert _clean_usda_query("16oz coke") == "coke"
+    assert _clean_usda_query("20 fl oz water") == "water"
+    assert _clean_usda_query("Panda Express orange chicken") == "Panda Express orange chicken"
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "foods": [
+                    {
+                        "fdcId": 999,
+                        "description": "COCA-COLA CLASSIC",
+                        "brandOwner": "The Coca-Cola Company",
+                        "servingSize": 355.0,
+                        "servingSizeUnit": "MLT",
+                        "foodNutrients": [
+                            {
+                                "nutrientNumber": "268",
+                                "nutrientName": "Energy",
+                                "value": 163,
+                                "unitName": "kJ",
+                            },
+                            {
+                                "nutrientNumber": "208",
+                                "nutrientName": "Energy",
+                                "value": 39.0,
+                                "unitName": "KCAL",
+                            },
+                            {
+                                "nutrientNumber": "203",
+                                "nutrientName": "Protein",
+                                "value": 0.0,
+                                "unitName": "G",
+                            },
+                            {
+                                "nutrientNumber": "204",
+                                "nutrientName": "Total lipid (fat)",
+                                "value": 0.0,
+                                "unitName": "G",
+                            },
+                            {
+                                "nutrientNumber": "205",
+                                "nutrientName": "Carbohydrate, by difference",
+                                "value": 11.0,
+                                "unitName": "G",
+                            },
+                            {
+                                "nutrientNumber": "269",
+                                "nutrientName": "Total Sugars",
+                                "value": 11.0,
+                                "unitName": "G",
+                            },
+                            {
+                                "nutrientNumber": "307",
+                                "nutrientName": "Sodium, Na",
+                                "value": 12.7,
+                                "unitName": "MG",
+                            },
+                        ],
+                    }
+                ]
+            },
+        )
+
+    cache = NutritionCache(tmp_path / "usda_scaled.sqlite")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        hits = search_usda_foods("16oz coke", "k", cache=cache, client=client)
+
+    assert len(hits) == 1
+    assert hits[0].serving_description == "355 mL"
+    assert hits[0].nutrients_per_serving.calories == 138.4
+    assert hits[0].nutrients_per_serving.sugar_g == 39.0
+    assert hits[0].nutrients_per_serving.carbs_g == 39.0
+    assert hits[0].nutrients_per_serving.sodium_mg == 45.1

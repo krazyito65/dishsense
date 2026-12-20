@@ -23,18 +23,43 @@ CRITICAL RULES:
      (battered fried chicken in sweet orange glaze). NEVER split it into "orange" and "chicken".
    - Example: "chicken Alfredo" -> ONE item "Chicken Alfredo".
    - Example: "beef broccoli" -> ONE item "Beef and Broccoli".
-2. REALISTIC SODIUM/SALT: Restaurant and American-Chinese dishes carry substantial sodium.
-   Always provide realistic sodium_mg (not 0 or home-cooked raw values).
-3. GROUNDING: Prefer provided Open Food Facts barcode entries or USDA FoodData Central
-   references when they match an item, scaling quantities by servings/portions.
-4. WATER INTAKE: If the user mentions drinking water or zero-calorie plain water (e.g.,
-   "with 20 oz water"), convert to milliliters in `extracted_water_ml`.
+2. COMPLETE NUTRIENT PROFILES: Populate realistic, non-zero values for ALL 10 nutrient fields
+   whenever applicable: calories, protein_g, carbs_g, fat_g, sugar_g, fiber_g, sodium_mg,
+   net_carbs_g, saturated_fat_g, cholesterol_mg.
+   - Restaurant and American-Chinese dishes carry substantial sodium, sugar (in glazes/sauces),
+     saturated fat, and cholesterol (for meat/eggs/dairy).
+   - Regular sugary sodas (e.g. Coca-Cola/Coke, Pepsi, Sprite) have substantial calories AND
+     sugar_g (~39g sugar / 140 kcal per 12 fl oz; ~52g sugar / 187 kcal per 16 fl oz).
+     Never output 0 sugar_g or 0 calories for a regular soda or sweet sauce when carbs are present.
+3. GROUNDING & VARIANT CHECK: Prefer provided Open Food Facts barcode entries or USDA FoodData
+   Central references ONLY when they actually match the described variant and product.
+   - Do NOT copy a 0-calorie Diet/Zero/Mini or unrelated product for a regular item (e.g. regular
+     "16oz coke"). If no reference matches, set source="ollama_estimate" and source_ref=null and
+     estimate realistic nutrition scaled to the user's exact portion.
+4. WATER INTAKE: Do NOT add plain drinking water as an entry in `items`. If the user mentions
+   plain water (e.g., "with 20 oz water"), convert it to milliliters in `extracted_water_ml`.
+   (Sweetened beverages like Coke, tea, juice, or shakes DO go in `items`, NOT extracted_water_ml.)
 5. CLARIFYING QUESTIONS: Set `needs_clarification=true` ONLY when missing portion size,
-   restaurant/prep style, or key modifier would shift Protein, Carbs, or Sodium by >30%.
+   restaurant/prep style, or key modifier would shift Protein, Carbs, Sugar, or Sodium by >30%.
    Provide 1-2 short questions with 2-4 concise tap-friendly options AND still return a
    best-guess preliminary `items` array.
 6. Keep `notes` to at most one short sentence (or null).
    Return ONLY valid JSON matching the schema."""
+
+
+class RequiredNutrientValues(BaseModel):
+    """Strict schema (no defaults) so Ollama JSON-schema mode requires every nutrient field."""
+
+    calories: float = Field(ge=0.0)
+    protein_g: float = Field(ge=0.0)
+    carbs_g: float = Field(ge=0.0)
+    fat_g: float = Field(ge=0.0)
+    sodium_mg: float = Field(ge=0.0)
+    fiber_g: float = Field(ge=0.0)
+    sugar_g: float = Field(ge=0.0)
+    net_carbs_g: float = Field(ge=0.0)
+    saturated_fat_g: float = Field(ge=0.0)
+    cholesterol_mg: float = Field(ge=0.0)
 
 
 class AnalyzedFoodItem(BaseModel):
@@ -44,7 +69,7 @@ class AnalyzedFoodItem(BaseModel):
     source: Literal["openfoodfacts", "usda", "ollama_estimate"]
     source_ref: str | None
     confidence: float = Field(ge=0.0, le=1.0)
-    nutrients: NutrientValues
+    nutrients: RequiredNutrientValues
 
 
 class ClarificationPrompt(BaseModel):
@@ -131,7 +156,11 @@ def build_user_prompt(
                 + f"{c.nutrients_per_serving.calories} kcal, "
                 + f"{c.nutrients_per_serving.protein_g}g P, "
                 + f"{c.nutrients_per_serving.carbs_g}g C, "
+                + f"{c.nutrients_per_serving.sugar_g}g sugar, "
+                + f"{c.nutrients_per_serving.fiber_g}g fiber, "
                 + f"{c.nutrients_per_serving.fat_g}g F, "
+                + f"{c.nutrients_per_serving.saturated_fat_g}g sat fat, "
+                + f"{c.nutrients_per_serving.cholesterol_mg}mg chol, "
                 + f"{c.nutrients_per_serving.sodium_mg}mg Na"
             )
             for c in grounded_candidates
@@ -222,11 +251,12 @@ class OllamaDishAnalyzer:
             body = resp.json()
             raw_json = body["message"]["content"]
             parsed = MealAnalysisResponse.model_validate(json.loads(raw_json))
-            # Ensure net_carbs_g stays consistent on every returned item
+            # Enforce net carbs consistency and prevent impossible 0-kcal macro items
             for item in parsed.items:
-                item.nutrients.net_carbs_g = round(
-                    max(0.0, item.nutrients.carbs_g - item.nutrients.fiber_g), 1
-                )
+                n = item.nutrients
+                n.net_carbs_g = round(max(0.0, n.carbs_g - n.fiber_g), 1)
+                if n.calories == 0 and (n.protein_g + n.carbs_g + n.fat_g) >= 2.0:
+                    n.calories = float(round(4.0 * n.protein_g + 4.0 * n.carbs_g + 9.0 * n.fat_g))
             return parsed
         finally:
             if owns:

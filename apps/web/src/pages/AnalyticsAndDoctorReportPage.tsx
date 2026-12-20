@@ -437,6 +437,8 @@ export function AnalyticsAndDoctorReportPage({
               <th className="py-2.5 pr-3 font-medium">Calories</th>
               <th className="py-2.5 pr-3 font-medium">Protein</th>
               <th className="py-2.5 pr-3 font-medium">Carbs</th>
+              <th className="py-2.5 pr-3 font-medium">Sugar</th>
+              <th className="py-2.5 pr-3 font-medium">Fiber</th>
               <th className="py-2.5 pr-3 font-medium">Fat</th>
               <th className="py-2.5 pr-3 font-medium">
                 {unitPrefs.sodiumDisplay === "salt_g" ? "Salt" : "Sodium"}
@@ -461,6 +463,12 @@ export function AnalyticsAndDoctorReportPage({
                 </td>
                 <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
                   {d.totals.carbs_g} g
+                </td>
+                <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
+                  {d.totals.sugar_g} g
+                </td>
+                <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
+                  {d.totals.fiber_g} g
                 </td>
                 <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
                   {d.totals.fat_g} g
