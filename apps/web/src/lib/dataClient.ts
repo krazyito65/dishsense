@@ -7,6 +7,7 @@ import {
   hashShareToken,
   nowUtcIso,
   shiftDayKey,
+  stripUndefined,
   sumNutrientProfiles,
   todayLocalDayKey,
   type AccountDirectoryEntry,
@@ -817,7 +818,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
   let profile: UserProfile;
   if (!userSnap.exists()) {
     profile = defaultProfileForUser(current);
-    await setDoc(userRef, profile);
+    await setDoc(userRef, stripUndefined(profile));
   } else {
     profile = {
       ...(userSnap.data() as UserProfile),
@@ -917,7 +918,7 @@ export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
 
   if (!isFirebaseConfigured()) {
     const store = loadDemoStore();
-    const entry: FoodEntry = {
+    const entry: FoodEntry = stripUndefined({
       id,
       loggedAtUtc: now,
       createdAtUtc: now,
@@ -934,7 +935,7 @@ export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
       items: [],
       totals: emptyNutrientProfile(),
       userEdited: false,
-    };
+    });
     store.entries.unshift(entry);
     saveDemoStore(store);
     return entry;
@@ -955,7 +956,7 @@ export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
     photoUrls.push(await getDownloadURL(blobRef));
   }
 
-  const entry: FoodEntry = {
+  const entry: FoodEntry = stripUndefined({
     id,
     loggedAtUtc: now,
     createdAtUtc: now,
@@ -973,14 +974,20 @@ export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
     totals: emptyNutrientProfile(),
     userEdited: false,
     photoUrls,
-  };
+  });
   await setDoc(doc(db, "users", uid, "entries", id), entry);
   return entry;
 }
 
 export async function addWaterLog(amountMl: number, note?: string): Promise<void> {
   const id = crypto.randomUUID();
-  const log: WaterLog = { id, loggedAtUtc: nowUtcIso(), amountMl, source: "quick_add", note };
+  const log: WaterLog = stripUndefined({
+    id,
+    loggedAtUtc: nowUtcIso(),
+    amountMl,
+    source: "quick_add",
+    note,
+  });
   if (!isFirebaseConfigured()) {
     const store = loadDemoStore();
     store.waterLogs.unshift(log);
@@ -1079,11 +1086,14 @@ export async function answerClarification(
   const updatedClarifications = (data.clarifications ?? []).map((q) =>
     q.id === questionId ? { ...q, answer, answeredAtUtc } : q,
   );
-  await updateDoc(refDoc, {
-    clarifications: updatedClarifications,
-    status: "queued",
-    forceProcess,
-  });
+  await updateDoc(
+    refDoc,
+    stripUndefined({
+      clarifications: updatedClarifications,
+      status: "queued",
+      forceProcess,
+    }),
+  );
 }
 
 export async function updateEntryManualTotals(
@@ -1106,12 +1116,15 @@ export async function updateEntryManualTotals(
   const { auth, db } = getFirebaseServices();
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Sign in required.");
-  await updateDoc(doc(db, "users", uid, "entries", entryId), {
-    items,
-    totals,
-    userEdited: true,
-    status: "completed",
-  });
+  await updateDoc(
+    doc(db, "users", uid, "entries", entryId),
+    stripUndefined({
+      items,
+      totals,
+      userEdited: true,
+      status: "completed",
+    }),
+  );
 }
 
 export async function saveUserProfile(profile: UserProfile): Promise<void> {
@@ -1124,7 +1137,7 @@ export async function saveUserProfile(profile: UserProfile): Promise<void> {
   const { auth, db } = getFirebaseServices();
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Sign in required.");
-  await setDoc(doc(db, "users", uid), profile, { merge: true });
+  await setDoc(doc(db, "users", uid), stripUndefined(profile), { merge: true });
 }
 
 export async function acceptCurrentDisclaimer(): Promise<{
@@ -1183,7 +1196,7 @@ export async function createShareLink(params: {
   const { auth, db } = getFirebaseServices();
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Sign in required.");
-  await setDoc(doc(db, "users", uid, "shareLinks", id), link);
+  await setDoc(doc(db, "users", uid, "shareLinks", id), stripUndefined(link));
   return { link, rawUrl };
 }
 

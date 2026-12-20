@@ -2,6 +2,7 @@ import {
   CURRENT_DISCLAIMER_VERSION,
   emptyNutrientProfile,
   nowUtcIso,
+  stripUndefined,
   type BarcodeAttachment,
   type ClarificationQA,
   type FoodEntry,
@@ -37,7 +38,7 @@ export function buildQueuedMealPayload(params: {
   nowUtc?: string;
 }): FoodEntry {
   const ts = params.nowUtc ?? nowUtcIso();
-  return {
+  return stripUndefined({
     id: params.id,
     loggedAtUtc: ts,
     createdAtUtc: ts,
@@ -55,7 +56,7 @@ export function buildQueuedMealPayload(params: {
     items: [],
     totals: emptyNutrientProfile(),
     userEdited: false,
-  };
+  });
 }
 
 export function applyClarificationAnswer(

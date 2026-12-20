@@ -2,6 +2,7 @@ import {
   emptyNutrientProfile,
   GOAL_PRESETS,
   nowUtcIso,
+  stripUndefined,
   type FoodEntry,
   type UserProfile,
   type WaterLog,
@@ -73,7 +74,7 @@ export async function submitMobileMealEntry(params: {
     forceProcess: params.forceProcess,
   });
 
-  await setDoc(doc(db, "users", uid, "entries", id), entry);
+  await setDoc(doc(db, "users", uid, "entries", id), stripUndefined(entry));
   return entry;
 }
 
@@ -89,7 +90,7 @@ export async function logMobileWater(amountMl: number): Promise<WaterLog> {
     const { auth, db } = getMobileFirebaseServices();
     const uid = auth.currentUser?.uid;
     if (uid) {
-      await setDoc(doc(db, "users", uid, "waterLogs", id), log);
+      await setDoc(doc(db, "users", uid, "waterLogs", id), stripUndefined(log));
     }
   }
   return log;
@@ -112,7 +113,7 @@ export async function submitMobileClarification(
     const { auth, db } = getMobileFirebaseServices();
     const uid = auth.currentUser?.uid;
     if (uid) {
-      await updateDoc(doc(db, "users", uid, "entries", entry.id), update);
+      await updateDoc(doc(db, "users", uid, "entries", entry.id), stripUndefined(update));
     }
   }
 }

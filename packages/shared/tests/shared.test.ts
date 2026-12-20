@@ -29,6 +29,7 @@ import {
   SHARE_TOKEN_HASH_REGEX,
   shiftDayKey,
   sodiumMgToSaltGrams,
+  stripUndefined,
   UtcIsoSchema,
   type FoodEntry,
   type WaterLog,
@@ -245,5 +246,40 @@ describe("Medical, Non-HIPAA & Security Disclaimer Metadata", () => {
         disclaimerAcceptedAtUtc: "2026-12-19T23:00:00.000Z",
       }),
     ).toBe(true);
+  });
+
+  it("strips nested undefined fields while preserving null, false, 0, empty string, and Date", () => {
+    const dt = new Date("2026-12-20T00:00:00.000Z");
+    const cleaned = stripUndefined({
+      rawInput: {
+        text: "Orange chicken",
+        restaurant: undefined,
+        audioPath: undefined,
+        barcodes: [{ code: "123", servings: 1, format: undefined }],
+      },
+      expiresAtUtc: undefined,
+      note: "",
+      count: 0,
+      forceProcess: false,
+      deletedAt: null,
+      at: dt,
+      items: [{ name: "Soup", restaurant: undefined }, undefined],
+    });
+
+    expect(cleaned).toEqual({
+      rawInput: {
+        text: "Orange chicken",
+        barcodes: [{ code: "123", servings: 1 }],
+      },
+      note: "",
+      count: 0,
+      forceProcess: false,
+      deletedAt: null,
+      at: dt,
+      items: [{ name: "Soup" }],
+    });
+    expect("restaurant" in cleaned.rawInput).toBe(false);
+    expect("audioPath" in cleaned.rawInput).toBe(false);
+    expect("expiresAtUtc" in cleaned).toBe(false);
   });
 });

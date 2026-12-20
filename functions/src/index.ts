@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   nowUtcIso,
+  stripUndefined,
   type AccountDirectoryEntry,
   type EnrollmentConfig,
   type FoodEntry,
@@ -30,6 +31,7 @@ import {
 } from "./shareApi.js";
 
 initializeApp();
+getFirestore().settings({ ignoreUndefinedProperties: true });
 
 const REGION = "us-central1";
 
@@ -172,14 +174,14 @@ export const bootstrapAccountSession = onRequest({ region: REGION, cors: true },
               return s.exists ? (s.data() as EnrollmentConfig) : null;
             },
             async setEnrollmentConfig(cfg) {
-              fsTx.set(enrollmentRef, cfg);
+              fsTx.set(enrollmentRef, stripUndefined(cfg));
             },
             async getAccountDirectoryEntry(uid) {
               const s = await fsTx.get(dirCollection.doc(uid));
               return s.exists ? (s.data() as AccountDirectoryEntry) : null;
             },
             async setAccountDirectoryEntry(entry) {
-              fsTx.set(dirCollection.doc(entry.uid), entry);
+              fsTx.set(dirCollection.doc(entry.uid), stripUndefined(entry));
             },
             async countAccounts() {
               const snap = await fsTx.get(dirCollection.limit(1));
@@ -247,7 +249,7 @@ export const adminManageAccounts = onRequest({ region: REGION, cors: true }, asy
         return { enrollmentMode: "invite_only", updatedAtUtc: nowUtcIso() };
       },
       async setEnrollmentConfig(cfg) {
-        await db.collection("systemConfig").doc("enrollment").set(cfg);
+        await db.collection("systemConfig").doc("enrollment").set(stripUndefined(cfg));
       },
       async getAccountDirectoryEntry(uid) {
         const snap = await db.collection("accountDirectory").doc(uid).get();
@@ -258,7 +260,7 @@ export const adminManageAccounts = onRequest({ region: REGION, cors: true }, asy
         return snap.docs.map((d) => d.data() as AccountDirectoryEntry);
       },
       async setAccountDirectoryEntry(entry) {
-        await db.collection("accountDirectory").doc(entry.uid).set(entry);
+        await db.collection("accountDirectory").doc(entry.uid).set(stripUndefined(entry));
       },
       async deleteAccountDirectoryEntry(uid) {
         await db.collection("accountDirectory").doc(uid).delete();
@@ -268,7 +270,7 @@ export const adminManageAccounts = onRequest({ region: REGION, cors: true }, asy
         return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PreApprovedInvite, "id">) }));
       },
       async setInvite(invite) {
-        await db.collection("preApprovedInvites").doc(invite.id).set(invite);
+        await db.collection("preApprovedInvites").doc(invite.id).set(stripUndefined(invite));
       },
       async deleteInvite(inviteId) {
         await db.collection("preApprovedInvites").doc(inviteId).delete();
@@ -451,7 +453,7 @@ export const onShareLinkWritten = onDocumentWritten(
     );
     const db = getFirestore();
     if (action.action === "upsert") {
-      await db.collection("shareTokens").doc(action.tokenHash).set(action.record);
+      await db.collection("shareTokens").doc(action.tokenHash).set(stripUndefined(action.record));
     } else if (action.action === "delete") {
       await db.collection("shareTokens").doc(action.tokenHash).delete();
     }
