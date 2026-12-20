@@ -5,6 +5,29 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      upload_to_play:
+        description: "Upload signed AAB to Google Play Console"
+        required: false
+        type: boolean
+        default: true
+      play_track:
+        description: "Google Play track"
+        required: false
+        type: choice
+        options:
+          - internal
+          - alpha
+          - beta
+        default: internal
+      play_status:
+        description: "Google Play release status (use draft while app is in draft state)"
+        required: false
+        type: choice
+        options:
+          - completed
+          - draft
+        default: completed
 
 permissions:
   contents: write
@@ -80,6 +103,28 @@ jobs:
         with:
           name: dishsense-android-apk
           path: apps/mobile/android/app/build/outputs/apk/release/*.apk
+      - name: Check Google Play upload configuration
+        id: play_check
+        env:
+          PLAY_SA: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          UPLOAD_INPUT: ${{ inputs.upload_to_play }}
+        run: |
+          if [ -n "$PLAY_SA" ] && [ "$UPLOAD_INPUT" != "false" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Google Play upload (secret unset or upload_to_play=false)."
+          fi
+      - name: Upload AAB to Google Play Console
+        if: steps.play_check.outputs.enabled == 'true'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: ${{ vars.ANDROID_PACKAGE || 'org.dishsense.app' }}
+          releaseFiles: apps/mobile/android/app/build/outputs/bundle/release/*.aab
+          track: ${{ inputs.play_track || vars.GOOGLE_PLAY_TRACK || 'internal' }}
+          status: ${{ inputs.play_status || vars.GOOGLE_PLAY_RELEASE_STATUS || 'completed' }}
+          releaseName: "v0.1.0 (${{ github.run_number }})"
       - name: Attach APK and AAB to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
