@@ -23,7 +23,10 @@ import {
 import { formatAuthError } from "../src/lib/firebase.js";
 import { computeTargetDimensions } from "../src/lib/imageCompression.js";
 import { getStoredTheme, toggleTheme } from "../src/lib/theme.js";
-import { buildMobileAuthCallbackUrl } from "../src/pages/MobileAuthBridgePage.js";
+import {
+  buildAuthDomainBridgeUrl,
+  buildMobileAuthCallbackUrl,
+} from "../src/pages/MobileAuthBridgePage.js";
 
 describe("Web Helpers, Demo Sandbox & Admin Governance", () => {
   beforeEach(() => {
@@ -344,5 +347,24 @@ describe("Web Helpers, Demo Sandbox & Admin Governance", () => {
     expect(() =>
       buildMobileAuthCallbackUrl("dishsense://auth-callback", "state-123", {}),
     ).toThrow("token");
+  });
+
+  it("bounces mobile-auth onto first-party authDomain except when already matching or local", () => {
+    const search = "?state=abc&redirect=dishsense%3A%2F%2Fauth-callback";
+    expect(
+      buildAuthDomainBridgeUrl("my-app.web.app", "my-app.firebaseapp.com", search),
+    ).toBe(`https://my-app.firebaseapp.com/mobile-auth${search}`);
+    expect(
+      buildAuthDomainBridgeUrl("MY-APP.FIREBASEAPP.COM", "my-app.firebaseapp.com", search),
+    ).toBeNull();
+    expect(
+      buildAuthDomainBridgeUrl("localhost", "my-app.firebaseapp.com", search),
+    ).toBeNull();
+    expect(
+      buildAuthDomainBridgeUrl("127.0.0.1", "my-app.firebaseapp.com", search),
+    ).toBeNull();
+    expect(
+      buildAuthDomainBridgeUrl("my-app.web.app", "", search),
+    ).toBeNull();
   });
 });

@@ -1,8 +1,16 @@
-import { GoogleAuthProvider, signInWithPopup } from "firebase/auth";
+import { getRedirectResult, GoogleAuthProvider, signInWithRedirect } from "firebase/auth";
 import { ArrowRight, CheckCircle2, Moon, Sun, UtensilsCrossed } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatAuthError, getFirebaseServices, isFirebaseConfigured } from "../lib/firebase.js";
 import type { ThemeMode } from "../lib/theme.js";
+
+const PENDING_KEY = "dishsense.mobileAuth.pending.v1";
+
+interface PendingMobileAuth {
+  state: string;
+  redirect: string;
+  mode: "signin" | "reauth";
+}
 
 export interface MobileAuthCallbackTokens {
   idToken?: string | null;
@@ -34,22 +42,94 @@ export function buildMobileAuthCallbackUrl(
   return `${cleanRedirect}#${frag.toString()}`;
 }
 
+export function buildAuthDomainBridgeUrl(
+  currentHostname: string,
+  authDomain: string,
+  search: string,
+): string | null {
+  const cleanHost = currentHostname.trim().toLowerCase();
+  const cleanAuthDomain = authDomain.trim().toLowerCase();
+  if (
+    !cleanAuthDomain ||
+    cleanHost === cleanAuthDomain ||
+    cleanHost === "localhost" ||
+    cleanHost === "127.0.0.1"
+  ) {
+    return null;
+  }
+  return `https://${cleanAuthDomain}/mobile-auth${search}`;
+}
+
+function readPendingAuth(): PendingMobileAuth | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingMobileAuth>;
+    if (
+      typeof parsed.state === "string" &&
+      parsed.state.trim() &&
+      typeof parsed.redirect === "string" &&
+      parsed.redirect.startsWith("dishsense://")
+    ) {
+      return {
+        state: parsed.state,
+        redirect: parsed.redirect,
+        mode: parsed.mode === "reauth" ? "reauth" : "signin",
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function savePendingAuth(pending: PendingMobileAuth): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearPendingAuth(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(PENDING_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function createGoogleProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.addScope("openid");
+  provider.addScope("email");
+  provider.addScope("profile");
+  provider.setCustomParameters({ prompt: "select_account" });
+  return provider;
+}
+
 interface MobileAuthBridgePageProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
 }
 
 export function MobileAuthBridgePage({ theme, onToggleTheme }: MobileAuthBridgePageProps) {
-  const params = useMemo(() => {
+  const params = useMemo<PendingMobileAuth>(() => {
     if (typeof window === "undefined") {
-      return { state: "", redirect: "", mode: "signin" as const };
+      return { state: "", redirect: "", mode: "signin" };
     }
     const sp = new URLSearchParams(window.location.search);
-    return {
-      state: sp.get("state") ?? "",
-      redirect: sp.get("redirect") ?? "",
-      mode: sp.get("mode") === "reauth" ? ("reauth" as const) : ("signin" as const),
-    };
+    const saved = readPendingAuth();
+    const state = sp.get("state") ?? saved?.state ?? "";
+    const redirect = sp.get("redirect") ?? saved?.redirect ?? "";
+    const mode =
+      sp.get("mode") === "reauth" || (!sp.has("mode") && saved?.mode === "reauth")
+        ? "reauth"
+        : "signin";
+    return { state, redirect, mode };
   }, []);
 
   const validationError = useMemo(() => {
@@ -65,33 +145,80 @@ export function MobileAuthBridgePage({ theme, onToggleTheme }: MobileAuthBridgeP
     return null;
   }, [params.redirect, params.state]);
 
-  const [busy, setBusy] = useState(false);
+  const initializedRef = useRef(false);
+  const [busy, setBusy] = useState(!validationError);
   const [error, setError] = useState<string | null>(null);
   const [callbackUrl, setCallbackUrl] = useState<string | null>(null);
+  const [cancelled, setCancelled] = useState(false);
+
+  const startGoogleRedirect = async () => {
+    savePendingAuth(params);
+    setBusy(true);
+    setError(null);
+    setCancelled(false);
+    const { auth } = getFirebaseServices();
+    await signInWithRedirect(auth, createGoogleProvider());
+  };
+
+  useEffect(() => {
+    if (initializedRef.current || validationError) return;
+    initializedRef.current = true;
+
+    const run = async () => {
+      try {
+        // Bounce to first-party authDomain so Chrome Custom Tabs storage partitioning
+        // never breaks getRedirectResult().
+        const bridgeUrl = buildAuthDomainBridgeUrl(
+          window.location.hostname,
+          String(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ?? ""),
+          window.location.search,
+        );
+        if (bridgeUrl) {
+          window.location.replace(bridgeUrl);
+          return;
+        }
+
+        const { auth } = getFirebaseServices();
+        const redirectResult = await getRedirectResult(auth);
+        if (redirectResult) {
+          clearPendingAuth();
+          const cred = GoogleAuthProvider.credentialFromResult(redirectResult);
+          const nextUrl = buildMobileAuthCallbackUrl(params.redirect, params.state, {
+            idToken: cred?.idToken ?? null,
+            accessToken: cred?.accessToken ?? null,
+          });
+          setCallbackUrl(nextUrl);
+          setBusy(false);
+          window.location.replace(nextUrl);
+          return;
+        }
+
+        const existing = readPendingAuth();
+        if (existing && existing.state === params.state) {
+          // User returned without completing Google sign-in — avoid an infinite loop.
+          setCancelled(true);
+          setBusy(false);
+          return;
+        }
+
+        await startGoogleRedirect();
+      } catch (err) {
+        clearPendingAuth();
+        setError(formatAuthError(err));
+        setBusy(false);
+      }
+    };
+
+    void run();
+  }, [params, validationError]);
 
   const handleContinue = async () => {
     if (validationError) return;
-    setBusy(true);
-    setError(null);
     try {
-      const { auth } = getFirebaseServices();
-      const provider = new GoogleAuthProvider();
-      provider.addScope("openid");
-      provider.addScope("email");
-      provider.addScope("profile");
-      provider.setCustomParameters({ prompt: "select_account" });
-
-      const result = await signInWithPopup(auth, provider);
-      const cred = GoogleAuthProvider.credentialFromResult(result);
-      const nextUrl = buildMobileAuthCallbackUrl(params.redirect, params.state, {
-        idToken: cred?.idToken ?? null,
-        accessToken: cred?.accessToken ?? null,
-      });
-      setCallbackUrl(nextUrl);
-      window.location.replace(nextUrl);
+      await startGoogleRedirect();
     } catch (err) {
+      clearPendingAuth();
       setError(formatAuthError(err));
-    } finally {
       setBusy(false);
     }
   };
@@ -111,16 +238,22 @@ export function MobileAuthBridgePage({ theme, onToggleTheme }: MobileAuthBridgeP
         <h1 className="mt-4 text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-50">
           {callbackUrl
             ? "Returning to DishSense"
-            : params.mode === "reauth"
-              ? "Confirm your Google account"
-              : "Sign in to DishSense"}
+            : busy
+              ? "Opening Google Sign-In"
+              : params.mode === "reauth"
+                ? "Confirm your Google account"
+                : "Sign in to DishSense"}
         </h1>
         <p className="mt-2 text-sm text-stone-500 dark:text-stone-400">
           {callbackUrl
             ? "Sign-in succeeded. If the Android app did not open automatically, tap below."
-            : params.mode === "reauth"
-              ? "Please verify your Google account before permanently deleting your DishSense data."
-              : "Connect your Google account securely to open your DishSense Android journal."}
+            : busy
+              ? "Taking you to Google securely — no extra tap needed."
+              : cancelled
+                ? "Tap below to continue with Google."
+                : params.mode === "reauth"
+                  ? "Please verify your Google account before permanently deleting your DishSense data."
+                  : "Connect your Google account securely to open your DishSense Android journal."}
         </p>
 
         {activeError && (
@@ -148,7 +281,7 @@ export function MobileAuthBridgePage({ theme, onToggleTheme }: MobileAuthBridgeP
               onClick={() => void handleContinue()}
               className="w-full rounded-full bg-teal-700 py-3 text-sm font-semibold text-white shadow-sm hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
             >
-              {busy ? "Signing in..." : "Continue with Google"}
+              {busy ? "Redirecting to Google..." : "Continue with Google"}
             </button>
           )}
         </div>
