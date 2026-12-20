@@ -45,6 +45,7 @@ const config: ExpoConfig = {
     "expo-audio",
     "expo-notifications",
     "expo-speech-recognition",
+    "./plugins/withRn089MainActivityFix",
   ],
   experiments: {
     typedRoutes: false,
