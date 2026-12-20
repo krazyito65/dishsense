@@ -1,0 +1,362 @@
+import { z } from "zod";
+import { UTC_ISO_REGEX } from "./time.js";
+
+export const UtcIsoSchema = z
+  .string()
+  .regex(UTC_ISO_REGEX, "Timestamp must be an ISO-8601 UTC string ending in 'Z'")
+  .refine((val) => Number.isFinite(Date.parse(val)), "Timestamp is not a valid calendar date");
+
+export const MetricKeySchema = z.enum([
+  "calories",
+  "protein_g",
+  "carbs_g",
+  "fat_g",
+  "sodium_mg",
+  "fiber_g",
+  "sugar_g",
+  "net_carbs_g",
+  "saturated_fat_g",
+  "cholesterol_mg",
+  "water_ml",
+]);
+export type MetricKey = z.infer<typeof MetricKeySchema>;
+
+export const ALL_METRIC_KEYS: readonly MetricKey[] = MetricKeySchema.options;
+
+export const METRIC_LABELS: Record<MetricKey, { label: string; shortLabel: string; unit: string }> = {
+  calories: { label: "Calories", shortLabel: "Cal", unit: "kcal" },
+  protein_g: { label: "Protein", shortLabel: "Protein", unit: "g" },
+  carbs_g: { label: "Total Carbs", shortLabel: "Carbs", unit: "g" },
+  fat_g: { label: "Total Fat", shortLabel: "Fat", unit: "g" },
+  sodium_mg: { label: "Sodium / Salt", shortLabel: "Sodium", unit: "mg" },
+  fiber_g: { label: "Fiber", shortLabel: "Fiber", unit: "g" },
+  sugar_g: { label: "Sugar", shortLabel: "Sugar", unit: "g" },
+  net_carbs_g: { label: "Net Carbs", shortLabel: "Net Carbs", unit: "g" },
+  saturated_fat_g: { label: "Saturated Fat", shortLabel: "Sat Fat", unit: "g" },
+  cholesterol_mg: { label: "Cholesterol", shortLabel: "Chol", unit: "mg" },
+  water_ml: { label: "Water Intake", shortLabel: "Water", unit: "mL" },
+};
+
+export const NutrientProfileSchema = z.object({
+  calories: z.number().min(0),
+  protein_g: z.number().min(0),
+  carbs_g: z.number().min(0),
+  fat_g: z.number().min(0),
+  sodium_mg: z.number().min(0),
+  fiber_g: z.number().min(0),
+  sugar_g: z.number().min(0),
+  net_carbs_g: z.number().min(0),
+  saturated_fat_g: z.number().min(0),
+  cholesterol_mg: z.number().min(0),
+});
+export type NutrientProfile = z.infer<typeof NutrientProfileSchema>;
+
+export function emptyNutrientProfile(): NutrientProfile {
+  return {
+    calories: 0,
+    protein_g: 0,
+    carbs_g: 0,
+    fat_g: 0,
+    sodium_mg: 0,
+    fiber_g: 0,
+    sugar_g: 0,
+    net_carbs_g: 0,
+    saturated_fat_g: 0,
+    cholesterol_mg: 0,
+  };
+}
+
+export function computeNetCarbs(carbs_g: number, fiber_g: number): number {
+  return Math.max(0, Math.round((carbs_g - fiber_g) * 10) / 10);
+}
+
+export function sumNutrientProfiles(profiles: readonly NutrientProfile[]): NutrientProfile {
+  const sum = emptyNutrientProfile();
+  for (const p of profiles) {
+    sum.calories += p.calories;
+    sum.protein_g += p.protein_g;
+    sum.carbs_g += p.carbs_g;
+    sum.fat_g += p.fat_g;
+    sum.sodium_mg += p.sodium_mg;
+    sum.fiber_g += p.fiber_g;
+    sum.sugar_g += p.sugar_g;
+    sum.net_carbs_g += p.net_carbs_g;
+    sum.saturated_fat_g += p.saturated_fat_g;
+    sum.cholesterol_mg += p.cholesterol_mg;
+  }
+  return {
+    calories: Math.round(sum.calories),
+    protein_g: Math.round(sum.protein_g * 10) / 10,
+    carbs_g: Math.round(sum.carbs_g * 10) / 10,
+    fat_g: Math.round(sum.fat_g * 10) / 10,
+    sodium_mg: Math.round(sum.sodium_mg),
+    fiber_g: Math.round(sum.fiber_g * 10) / 10,
+    sugar_g: Math.round(sum.sugar_g * 10) / 10,
+    net_carbs_g: Math.round(sum.net_carbs_g * 10) / 10,
+    saturated_fat_g: Math.round(sum.saturated_fat_g * 10) / 10,
+    cholesterol_mg: Math.round(sum.cholesterol_mg),
+  };
+}
+
+export const GoalModeSchema = z.enum(["min_goal", "max_limit", "range", "track_only"]);
+export type GoalMode = z.infer<typeof GoalModeSchema>;
+
+export const GoalRuleSchema = z.object({
+  mode: GoalModeSchema,
+  target: z.number().min(0).optional(),
+  min: z.number().min(0).optional(),
+  max: z.number().min(0).optional(),
+});
+export type GoalRule = z.infer<typeof GoalRuleSchema>;
+
+export const GoalsMapSchema = z.partialRecord(MetricKeySchema, GoalRuleSchema);
+export type GoalsMap = Partial<Record<MetricKey, GoalRule>>;
+
+export const UnitPrefsSchema = z.object({
+  waterUnit: z.enum(["fl_oz", "ml"]),
+  sodiumDisplay: z.enum(["sodium_mg", "salt_g"]),
+});
+
+export interface GoalPreset {
+  id: "clinical_focus" | "standard_macros" | "low_sodium_heart";
+  name: string;
+  description: string;
+  pinnedMetrics: MetricKey[];
+  goals: GoalsMap;
+}
+
+export const GOAL_PRESETS: readonly GoalPreset[] = [
+  {
+    id: "clinical_focus",
+    name: "Clinical Focus",
+    description: "Protein & water goals paired with carbs & sodium/salt limits.",
+    pinnedMetrics: ["protein_g", "carbs_g", "sodium_mg", "water_ml"],
+    goals: {
+      protein_g: { mode: "min_goal", target: 100 },
+      carbs_g: { mode: "max_limit", target: 120 },
+      sodium_mg: { mode: "max_limit", target: 2000 },
+      water_ml: { mode: "min_goal", target: 1893 }, // ~64 fl oz
+      calories: { mode: "track_only" },
+      fat_g: { mode: "track_only" },
+      fiber_g: { mode: "track_only" },
+      sugar_g: { mode: "track_only" },
+      net_carbs_g: { mode: "track_only" },
+      saturated_fat_g: { mode: "track_only" },
+      cholesterol_mg: { mode: "track_only" },
+    },
+  },
+  {
+    id: "standard_macros",
+    name: "Standard Macros",
+    description: "Track calories, protein, carbs, fat, and daily water.",
+    pinnedMetrics: ["calories", "protein_g", "carbs_g", "fat_g", "water_ml"],
+    goals: {
+      calories: { mode: "range", min: 1700, max: 2100 },
+      protein_g: { mode: "min_goal", target: 130 },
+      carbs_g: { mode: "max_limit", target: 200 },
+      fat_g: { mode: "max_limit", target: 70 },
+      sodium_mg: { mode: "max_limit", target: 2300 },
+      water_ml: { mode: "min_goal", target: 2366 }, // ~80 fl oz
+    },
+  },
+  {
+    id: "low_sodium_heart",
+    name: "Low-Sodium Focus",
+    description: "Prioritize sodium, saturated fat, calories, protein, and hydration.",
+    pinnedMetrics: ["sodium_mg", "saturated_fat_g", "protein_g", "calories", "water_ml"],
+    goals: {
+      sodium_mg: { mode: "max_limit", target: 1500 },
+      saturated_fat_g: { mode: "max_limit", target: 13 },
+      protein_g: { mode: "min_goal", target: 90 },
+      calories: { mode: "max_limit", target: 2000 },
+      water_ml: { mode: "min_goal", target: 1893 },
+    },
+  },
+] as const;
+
+export const MealSlotSchema = z.enum(["breakfast", "lunch", "dinner", "snack"]);
+export type MealSlot = z.infer<typeof MealSlotSchema>;
+
+export const EntryStatusSchema = z.enum([
+  "queued",
+  "processing",
+  "needs_clarification",
+  "completed",
+  "failed",
+]);
+export type EntryStatus = z.infer<typeof EntryStatusSchema>;
+
+export const BarcodeAttachmentSchema = z.object({
+  code: z.string().min(4).max(64),
+  servings: z.number().positive().default(1),
+  format: z.string().optional(),
+});
+export type BarcodeAttachment = z.infer<typeof BarcodeAttachmentSchema>;
+
+export const RawMealInputSchema = z.object({
+  text: z.string().max(4000).default(""),
+  restaurant: z.string().max(200).optional(),
+  barcodes: z.array(BarcodeAttachmentSchema).default([]),
+  photoPaths: z.array(z.string()).default([]),
+  audioPath: z.string().optional(),
+  audioTranscript: z.string().optional(),
+});
+export type RawMealInput = z.infer<typeof RawMealInputSchema>;
+
+export const ClarificationQASchema = z.object({
+  id: z.string().min(1),
+  question: z.string().min(1),
+  options: z.array(z.string()).default([]),
+  answer: z.string().optional(),
+  answeredAtUtc: UtcIsoSchema.optional(),
+});
+export type ClarificationQA = z.infer<typeof ClarificationQASchema>;
+
+export const FoodItemSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  restaurant: z.string().optional(),
+  portionDescription: z.string().min(1),
+  source: z.enum(["openfoodfacts", "usda", "ollama_estimate", "manual"]),
+  sourceRef: z.string().optional(),
+  confidence: z.number().min(0).max(1),
+  nutrients: NutrientProfileSchema,
+});
+export type FoodItem = z.infer<typeof FoodItemSchema>;
+
+export const FoodEntrySchema = z.object({
+  id: z.string().min(1),
+  loggedAtUtc: UtcIsoSchema,
+  createdAtUtc: UtcIsoSchema,
+  processedAtUtc: UtcIsoSchema.optional(),
+  mealSlot: MealSlotSchema,
+  status: EntryStatusSchema,
+  forceProcess: z.boolean().default(false),
+  rawInput: RawMealInputSchema,
+  clarifications: z.array(ClarificationQASchema).default([]),
+  items: z.array(FoodItemSchema).default([]),
+  totals: NutrientProfileSchema,
+  extractedWaterMl: z.number().min(0).optional(),
+  notes: z.string().optional(),
+  errorMessage: z.string().optional(),
+  userEdited: z.boolean().default(false),
+  photoUrls: z.array(z.string()).optional(),
+});
+export type FoodEntry = z.infer<typeof FoodEntrySchema>;
+
+export const WaterLogSchema = z.object({
+  id: z.string().min(1),
+  loggedAtUtc: UtcIsoSchema,
+  amountMl: z.number().positive(),
+  source: z.enum(["quick_add", "ai_extracted", "manual"]),
+  entryId: z.string().optional(),
+  note: z.string().optional(),
+});
+export type WaterLog = z.infer<typeof WaterLogSchema>;
+
+export const ShareLinkSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1).max(120),
+  tokenHash: z.string().regex(/^[a-f0-9]{64}$/),
+  shareUrl: z.string().url().optional(),
+  includePhotos: z.boolean().default(false),
+  dateFromUtc: UtcIsoSchema.optional(),
+  dateToUtc: UtcIsoSchema.optional(),
+  expiresAtUtc: UtcIsoSchema.optional(),
+  revokedAtUtc: UtcIsoSchema.optional(),
+  createdAtUtc: UtcIsoSchema,
+  lastAccessedAtUtc: UtcIsoSchema.optional(),
+  accessCount: z.number().int().min(0).default(0),
+});
+export type ShareLink = z.infer<typeof ShareLinkSchema>;
+
+export const WorkerStateSchema = z.enum([
+  "idle_ready",
+  "processing",
+  "paused_user_active",
+  "paused_game_active",
+  "offline",
+]);
+export type WorkerState = z.infer<typeof WorkerStateSchema>;
+
+export const WorkerStatusSchema = z.object({
+  hostname: z.string(),
+  platform: z.string(),
+  model: z.string(),
+  state: WorkerStateSchema,
+  reason: z.string().optional(),
+  idleSeconds: z.number().min(0).optional(),
+  lastHeartbeatAtUtc: UtcIsoSchema,
+});
+export type WorkerStatus = z.infer<typeof WorkerStatusSchema>;
+
+export const UserProfileSchema = z.object({
+  uid: z.string().min(1),
+  createdAtUtc: UtcIsoSchema,
+  recordedTimezone: z.string().min(1),
+  displayName: z.string().optional(),
+  pinnedMetrics: z.array(MetricKeySchema).min(1),
+  goals: GoalsMapSchema,
+  unitPrefs: UnitPrefsSchema,
+  waterQuickAmountsOz: z.array(z.number().positive()).default([8, 16, 24]),
+  linkedProviders: z.array(z.string()).default(["google.com"]),
+  disclaimerAcceptedVersion: z.string().min(1).optional(),
+  disclaimerAcceptedAtUtc: UtcIsoSchema.optional(),
+});
+export type UserProfile = z.infer<typeof UserProfileSchema>;
+
+// --- Governance, Enrollment & Zero-Knowledge Admin Directory ---
+
+export const EnrollmentModeSchema = z.enum(["invite_only", "open"]);
+export type EnrollmentMode = z.infer<typeof EnrollmentModeSchema>;
+
+export const UserRoleSchema = z.enum(["admin", "member"]);
+export type UserRole = z.infer<typeof UserRoleSchema>;
+
+export const AccountStatusSchema = z.enum([
+  "pending_approval",
+  "approved",
+  "disabled",
+  "banned",
+]);
+export type AccountStatus = z.infer<typeof AccountStatusSchema>;
+
+export const EnrollmentConfigSchema = z.object({
+  enrollmentMode: EnrollmentModeSchema.default("invite_only"),
+  bootstrappedByUid: z.string().min(1).optional(),
+  bootstrappedAtUtc: UtcIsoSchema.optional(),
+  updatedAtUtc: UtcIsoSchema,
+  updatedByUid: z.string().optional(),
+});
+export type EnrollmentConfig = z.infer<typeof EnrollmentConfigSchema>;
+
+/**
+ * Strictly non-health account metadata visible to admins for governance.
+ * NEVER store meal data, water logs, photos, voice transcripts, or nutrition goals here.
+ */
+export const AccountDirectoryEntrySchema = z.object({
+  uid: z.string().min(1),
+  email: z.string().optional(),
+  displayName: z.string().optional(),
+  providers: z.array(z.string()).default(["google.com"]),
+  role: UserRoleSchema,
+  accountStatus: AccountStatusSchema,
+  statusReason: z.string().max(300).optional(),
+  createdAtUtc: UtcIsoSchema,
+  updatedAtUtc: UtcIsoSchema,
+  approvedAtUtc: UtcIsoSchema.optional(),
+  approvedByUid: z.string().optional(),
+});
+export type AccountDirectoryEntry = z.infer<typeof AccountDirectoryEntrySchema>;
+
+export const PreApprovedInviteSchema = z.object({
+  id: z.string().min(1),
+  emailNormalized: z.string().email(),
+  assignRole: UserRoleSchema.default("member"),
+  note: z.string().max(200).optional(),
+  createdByUid: z.string().min(1),
+  createdAtUtc: UtcIsoSchema,
+  redeemedByUid: z.string().optional(),
+  redeemedAtUtc: UtcIsoSchema.optional(),
+});
+export type PreApprovedInvite = z.infer<typeof PreApprovedInviteSchema>;

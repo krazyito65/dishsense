@@ -1,0 +1,396 @@
+"""Unit tests for DishSense local idle-aware AI worker."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from dishsense_worker.config import WorkerConfig
+from dishsense_worker.daemon import build_entry_update_payload
+from dishsense_worker.idle_guard import GpuStatus, evaluate_worker_readiness
+from dishsense_worker.nutrition_grounding import (
+    NutritionCache,
+    lookup_barcode_openfoodfacts,
+    parse_openfoodfacts_product,
+)
+from dishsense_worker.ollama_pipeline import (
+    AnalyzedFoodItem,
+    ClarificationPrompt,
+    MealAnalysisResponse,
+    NutrientValues,
+    OllamaDishAnalyzer,
+    detect_suspicious_dish_split,
+)
+from dishsense_worker.time_utils import to_utc_iso, utc_now_iso
+
+
+def test_utc_timestamps_always_end_in_z() -> None:
+    now_iso = utc_now_iso()
+    assert now_iso.endswith("Z")
+    cst = timezone(timedelta(hours=-6))
+    dt = datetime(2026, 12, 19, 21, 30, 0, tzinfo=cst)
+    assert to_utc_iso(dt) == "2026-12-20T03:30:00.000Z"
+
+
+def test_idle_guard_blocks_games_even_when_forced() -> None:
+    cfg = WorkerConfig(idle_threshold_seconds=600)
+    decision = evaluate_worker_readiness(
+        cfg,
+        force_requested=True,
+        idle_fn=lambda: 1200.0,
+        games_fn=lambda _: ["Wow.exe"],
+        gpu_fn=lambda: GpuStatus(
+            utilization_percent=3, memory_used_mib=2000, memory_free_mib=14000
+        ),
+    )
+    assert not decision.can_run
+    assert decision.state == "paused_game_active"
+
+
+def test_idle_guard_blocks_busy_gpu_and_low_vram() -> None:
+    cfg = WorkerConfig(max_gpu_util_percent=15, min_free_vram_mib=9500)
+    busy = evaluate_worker_readiness(
+        cfg,
+        force_requested=True,
+        idle_fn=lambda: 900.0,
+        games_fn=lambda _: [],
+        gpu_fn=lambda: GpuStatus(
+            utilization_percent=42, memory_used_mib=4000, memory_free_mib=12000
+        ),
+    )
+    assert not busy.can_run
+    assert busy.state == "paused_game_active"
+
+    low_vram = evaluate_worker_readiness(
+        cfg,
+        idle_fn=lambda: 900.0,
+        games_fn=lambda _: [],
+        gpu_fn=lambda: GpuStatus(
+            utilization_percent=2, memory_used_mib=11000, memory_free_mib=5000
+        ),
+    )
+    assert not low_vram.can_run
+    assert low_vram.state == "paused_game_active"
+
+
+def test_idle_guard_waits_for_input_idle_unless_forced() -> None:
+    cfg = WorkerConfig(idle_threshold_seconds=600)
+    active = evaluate_worker_readiness(
+        cfg,
+        force_requested=False,
+        idle_fn=lambda: 45.0,
+        games_fn=lambda _: [],
+        gpu_fn=lambda: GpuStatus(
+            utilization_percent=2, memory_used_mib=2000, memory_free_mib=14000
+        ),
+    )
+    assert not active.can_run
+    assert active.state == "paused_user_active"
+
+    forced = evaluate_worker_readiness(
+        cfg,
+        force_requested=True,
+        idle_fn=lambda: 45.0,
+        games_fn=lambda _: [],
+        gpu_fn=lambda: GpuStatus(
+            utilization_percent=2, memory_used_mib=2000, memory_free_mib=14000
+        ),
+    )
+    assert forced.can_run
+    assert forced.state == "idle_ready"
+
+
+def test_openfoodfacts_salt_to_sodium_and_cache(tmp_path: Path) -> None:
+    product = {
+        "product_name": "Protein Shake",
+        "brands": "Sample Brand",
+        "serving_size": "325 mL",
+        "nutriments": {
+            "energy-kcal_serving": 160,
+            "proteins_serving": 30,
+            "carbohydrates_serving": 5,
+            "fiber_serving": 2,
+            "fat_serving": 3,
+            "salt_serving": 0.5,
+        },
+    }
+    parsed = parse_openfoodfacts_product("001234567890", product)
+    assert parsed.nutrients_per_serving.sodium_mg == 196.7
+    assert parsed.nutrients_per_serving.net_carbs_g == 3.0
+
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"status": 1, "product": product})
+
+    cache = NutritionCache(tmp_path / "cache.sqlite")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        first = lookup_barcode_openfoodfacts("001234567890", cache=cache, client=client)
+        second = lookup_barcode_openfoodfacts("001234567890", cache=cache, client=client)
+    assert first is not None and second is not None
+    assert calls == 1
+
+
+def test_anti_splitting_guard_detects_bad_split() -> None:
+    bad = MealAnalysisResponse(
+        items=[
+            AnalyzedFoodItem(
+                name="Orange",
+                restaurant=None,
+                portion_description="1",
+                source="ollama_estimate",
+                source_ref=None,
+                confidence=0.5,
+                nutrients=NutrientValues(),
+            ),
+            AnalyzedFoodItem(
+                name="Chicken",
+                restaurant=None,
+                portion_description="1",
+                source="ollama_estimate",
+                source_ref=None,
+                confidence=0.5,
+                nutrients=NutrientValues(),
+            ),
+        ],
+        needs_clarification=False,
+        clarifications=[],
+        extracted_water_ml=None,
+        notes=None,
+    )
+    assert detect_suspicious_dish_split("Panda Express orange chicken", bad)
+
+    good = MealAnalysisResponse(
+        items=[
+            AnalyzedFoodItem(
+                name="Orange Chicken",
+                restaurant="Panda Express",
+                portion_description="1 entree",
+                source="ollama_estimate",
+                source_ref=None,
+                confidence=0.9,
+                nutrients=NutrientValues(calories=490, protein_g=25, carbs_g=51, sodium_mg=820),
+            )
+        ],
+        needs_clarification=False,
+        clarifications=[],
+        extracted_water_ml=None,
+        notes=None,
+    )
+    assert detect_suspicious_dish_split("Panda Express orange chicken", good) == []
+
+
+def test_ollama_pipeline_sends_keep_alive_zero_and_evicts() -> None:
+    requests_seen: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else {}
+        requests_seen.append((request.url.path, body))
+        if request.url.path == "/api/chat":
+            content = MealAnalysisResponse(
+                items=[
+                    AnalyzedFoodItem(
+                        name="Orange Chicken",
+                        restaurant="Panda Express",
+                        portion_description="1 entree",
+                        source="ollama_estimate",
+                        source_ref=None,
+                        confidence=0.88,
+                        nutrients=NutrientValues(
+                            calories=490, protein_g=25, carbs_g=51, fiber_g=2, sodium_mg=820
+                        ),
+                    )
+                ],
+                needs_clarification=False,
+                clarifications=[],
+                extracted_water_ml=591.5,
+                notes=None,
+            ).model_dump_json()
+            return httpx.Response(200, json={"message": {"content": content}})
+        return httpx.Response(200, json={"done": True})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(description="Panda Express orange chicken with 20 oz water")
+        analyzer.evict_vram()
+
+    assert res.items[0].nutrients.net_carbs_g == 49.0
+    assert requests_seen[0][0] == "/api/chat"
+    assert requests_seen[0][1]["keep_alive"] == 0
+    assert requests_seen[0][1]["options"]["repeat_penalty"] >= 1.1
+    assert requests_seen[0][1]["options"]["num_predict"] == 1024
+    assert requests_seen[1][0] == "/api/generate"
+    assert requests_seen[1][1]["keep_alive"] == 0
+
+
+def test_clarification_state_transitions() -> None:
+    analysis = MealAnalysisResponse(
+        items=[
+            AnalyzedFoodItem(
+                name="Soup",
+                restaurant=None,
+                portion_description="1 bowl",
+                source="ollama_estimate",
+                source_ref=None,
+                confidence=0.6,
+                nutrients=NutrientValues(calories=220, protein_g=8, carbs_g=24, sodium_mg=750),
+            )
+        ],
+        needs_clarification=True,
+        clarifications=[
+            ClarificationPrompt(
+                question="What kind of soup was it?",
+                options=["Chicken noodle", "Tomato", "Broccoli cheddar"],
+            )
+        ],
+        extracted_water_ml=None,
+        notes=None,
+    )
+    first_pass = build_entry_update_payload(analysis, has_prior_clarifications=False)
+    assert first_pass["status"] == "needs_clarification"
+    assert first_pass["processedAtUtc"].endswith("Z")
+    assert len(first_pass["clarifications"]) == 1
+
+    second_pass = build_entry_update_payload(analysis, has_prior_clarifications=True)
+    assert second_pass["status"] == "completed"
+
+
+def test_faster_whisper_imports_and_vad_fallback(tmp_path: Path, monkeypatch: Any) -> None:
+    import sys
+    import types
+
+    import faster_whisper
+
+    from dishsense_worker import transcriber
+
+    assert faster_whisper is not None
+    audio = tmp_path / "memo.m4a"
+    audio.write_bytes(b"fake-audio")
+
+    observed_vad: list[bool] = []
+
+    class FakeSegment:
+        text = "Orange chicken"
+
+    class FakeModel:
+        def __init__(self, _size: str, device: str, compute_type: str) -> None:
+            assert device == "cpu"
+            assert compute_type == "int8"
+
+        def transcribe(
+            self, _path: str, beam_size: int, vad_filter: bool
+        ) -> tuple[list[Any], None]:
+            assert beam_size == 3
+            observed_vad.append(vad_filter)
+            return [FakeSegment()], None
+
+    fake_mod = types.ModuleType("faster_whisper")
+    fake_mod.WhisperModel = FakeModel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_mod)
+    monkeypatch.setattr(transcriber, "has_onnxruntime", lambda: False)
+    assert transcriber.transcribe_audio_file(audio) == "Orange chicken"
+    assert observed_vad == [False]
+
+
+def test_is_user_account_approved_blocks_inactive_accounts() -> None:
+    from dishsense_worker.daemon import _is_user_account_approved
+
+    class FakeSnap:
+        def __init__(self, exists: bool, data: dict[str, Any] | None = None) -> None:
+            self.exists = exists
+            self._data = data or {}
+
+        def to_dict(self) -> dict[str, Any]:
+            return self._data
+
+    class FakeDoc:
+        def __init__(self, snap: FakeSnap) -> None:
+            self._snap = snap
+
+        def get(self) -> FakeSnap:
+            return self._snap
+
+    class FakeColl:
+        def __init__(self, mapping: dict[str, FakeSnap]) -> None:
+            self._mapping = mapping
+
+        def document(self, uid: str) -> FakeDoc:
+            return FakeDoc(self._mapping.get(uid, FakeSnap(False)))
+
+    class FakeDb:
+        def __init__(self, mapping: dict[str, FakeSnap]) -> None:
+            self._mapping = mapping
+
+        def collection(self, _name: str) -> FakeColl:
+            return FakeColl(self._mapping)
+
+    db = FakeDb(
+        {
+            "u-ok": FakeSnap(True, {"accountStatus": "approved"}),
+            "u-pending": FakeSnap(True, {"accountStatus": "pending_approval"}),
+            "u-disabled": FakeSnap(True, {"accountStatus": "disabled"}),
+            "u-banned": FakeSnap(True, {"accountStatus": "banned"}),
+        }
+    )
+    assert _is_user_account_approved(db, "u-ok") is True
+    assert _is_user_account_approved(db, "u-legacy-missing") is True
+    assert _is_user_account_approved(db, "u-pending") is False
+    assert _is_user_account_approved(db, "u-disabled") is False
+    assert _is_user_account_approved(db, "u-banned") is False
+
+
+def test_get_user_account_access_restricts_force_process_to_approved_admins() -> None:
+    from dishsense_worker.daemon import _get_user_account_access
+
+    class FakeSnap:
+        def __init__(self, exists: bool, data: dict[str, Any] | None = None) -> None:
+            self.exists = exists
+            self._data = data or {}
+
+        def to_dict(self) -> dict[str, Any]:
+            return self._data
+
+    class FakeDoc:
+        def __init__(self, snap: FakeSnap) -> None:
+            self._snap = snap
+
+        def get(self) -> FakeSnap:
+            return self._snap
+
+    class FakeColl:
+        def __init__(self, mapping: dict[str, FakeSnap]) -> None:
+            self._mapping = mapping
+
+        def document(self, uid: str) -> FakeDoc:
+            return FakeDoc(self._mapping.get(uid, FakeSnap(False)))
+
+    class FakeDb:
+        def __init__(self, mapping: dict[str, FakeSnap]) -> None:
+            self._mapping = mapping
+
+        def collection(self, _name: str) -> FakeColl:
+            return FakeColl(self._mapping)
+
+    db = FakeDb(
+        {
+            "u-admin": FakeSnap(True, {"accountStatus": "approved", "role": "admin"}),
+            "u-member": FakeSnap(True, {"accountStatus": "approved", "role": "member"}),
+            "u-pending-admin": FakeSnap(
+                True, {"accountStatus": "pending_approval", "role": "admin"}
+            ),
+            "u-disabled-admin": FakeSnap(True, {"accountStatus": "disabled", "role": "admin"}),
+            "u-banned-admin": FakeSnap(True, {"accountStatus": "banned", "role": "admin"}),
+        }
+    )
+    assert _get_user_account_access(db, "u-admin") == (True, True)
+    assert _get_user_account_access(db, "u-member") == (True, False)
+    assert _get_user_account_access(db, "u-legacy-missing") == (True, False)
+    assert _get_user_account_access(db, "u-pending-admin") == (False, False)
+    assert _get_user_account_access(db, "u-disabled-admin") == (False, False)
+    assert _get_user_account_access(db, "u-banned-admin") == (False, False)

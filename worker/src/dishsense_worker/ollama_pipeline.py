@@ -1,0 +1,260 @@
+"""Structured-output Ollama vision + whole-dish nutrition pipeline with keep_alive=0 eviction."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+from PIL import Image
+from pydantic import BaseModel, Field
+
+from .nutrition_grounding import GroundedFoodCandidate, NutrientValues
+
+SYSTEM_PROMPT = """You are DishSense, a clinical-grade culinary nutrition analyst.
+
+CRITICAL RULES:
+1. WHOLE-DISH RECOGNITION: ALWAYS preserve composite dishes, restaurant entrees, sauces,
+   sandwiches, bowls, and soups as SINGLE unified culinary items.
+   - Example: "Panda Express orange chicken" -> ONE item named "Orange Chicken"
+     (battered fried chicken in sweet orange glaze). NEVER split it into "orange" and "chicken".
+   - Example: "chicken Alfredo" -> ONE item "Chicken Alfredo".
+   - Example: "beef broccoli" -> ONE item "Beef and Broccoli".
+2. REALISTIC SODIUM/SALT: Restaurant and American-Chinese dishes carry substantial sodium.
+   Always provide realistic sodium_mg (not 0 or home-cooked raw values).
+3. GROUNDING: Prefer provided Open Food Facts barcode entries or USDA FoodData Central
+   references when they match an item, scaling quantities by servings/portions.
+4. WATER INTAKE: If the user mentions drinking water or zero-calorie plain water (e.g.,
+   "with 20 oz water"), convert to milliliters in `extracted_water_ml`.
+5. CLARIFYING QUESTIONS: Set `needs_clarification=true` ONLY when missing portion size,
+   restaurant/prep style, or key modifier would shift Protein, Carbs, or Sodium by >30%.
+   Provide 1-2 short questions with 2-4 concise tap-friendly options AND still return a
+   best-guess preliminary `items` array.
+6. Keep `notes` to at most one short sentence (or null).
+   Return ONLY valid JSON matching the schema."""
+
+
+class AnalyzedFoodItem(BaseModel):
+    name: str = Field(min_length=1)
+    restaurant: str | None
+    portion_description: str = Field(min_length=1)
+    source: Literal["openfoodfacts", "usda", "ollama_estimate"]
+    source_ref: str | None
+    confidence: float = Field(ge=0.0, le=1.0)
+    nutrients: NutrientValues
+
+
+class ClarificationPrompt(BaseModel):
+    question: str = Field(min_length=1)
+    options: list[str] = Field(min_length=2, max_length=4)
+
+
+class MealAnalysisResponse(BaseModel):
+    items: list[AnalyzedFoodItem] = Field(min_length=1)
+    needs_clarification: bool
+    clarifications: list[ClarificationPrompt] = Field(max_length=2)
+    extracted_water_ml: float | None = Field(ge=0.0)
+    notes: str | None = Field(max_length=240)
+
+
+def encode_image_base64(image_path: Path, max_dim: int = 1280) -> str:
+    """Resize/re-encode image to JPEG base64 capped at `max_dim` for fast local VLM inference."""
+    with Image.open(image_path) as img:
+        rgb = img.convert("RGB")
+        rgb.thumbnail((max_dim, max_dim))
+        buffer = io.BytesIO()
+        rgb.save(buffer, format="JPEG", quality=82, optimize=True)
+        return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def sum_nutrients(items: list[AnalyzedFoodItem]) -> NutrientValues:
+    totals = NutrientValues()
+    for item in items:
+        n = item.nutrients
+        totals.calories += n.calories
+        totals.protein_g += n.protein_g
+        totals.carbs_g += n.carbs_g
+        totals.fat_g += n.fat_g
+        totals.sodium_mg += n.sodium_mg
+        totals.fiber_g += n.fiber_g
+        totals.sugar_g += n.sugar_g
+        totals.saturated_fat_g += n.saturated_fat_g
+        totals.cholesterol_mg += n.cholesterol_mg
+    totals.calories = round(totals.calories)
+    totals.protein_g = round(totals.protein_g, 1)
+    totals.carbs_g = round(totals.carbs_g, 1)
+    totals.fat_g = round(totals.fat_g, 1)
+    totals.sodium_mg = round(totals.sodium_mg)
+    totals.fiber_g = round(totals.fiber_g, 1)
+    totals.sugar_g = round(totals.sugar_g, 1)
+    totals.net_carbs_g = round(max(0.0, totals.carbs_g - totals.fiber_g), 1)
+    totals.saturated_fat_g = round(totals.saturated_fat_g, 1)
+    totals.cholesterol_mg = round(totals.cholesterol_mg)
+    return totals
+
+
+def build_user_prompt(
+    *,
+    description: str,
+    restaurant: str | None = None,
+    audio_transcript: str | None = None,
+    clarification_answers: list[dict[str, str]] | None = None,
+    grounded_candidates: list[GroundedFoodCandidate] | None = None,
+) -> str:
+    sections: list[str] = []
+    if description.strip():
+        sections.append(f"Meal description: {description.strip()}")
+    if audio_transcript and audio_transcript.strip():
+        sections.append(f"Voice transcript: {audio_transcript.strip()}")
+    if restaurant and restaurant.strip():
+        sections.append(f"Restaurant / source: {restaurant.strip()}")
+    if clarification_answers:
+        qa_lines = [
+            f"- Q: {qa.get('question', '')} | User Answer: {qa.get('answer', '')}"
+            for qa in clarification_answers
+            if qa.get("answer")
+        ]
+        if qa_lines:
+            sections.append(
+                "User clarifications (already answered; incorporate and avoid re-asking):\n"
+                + "\n".join(qa_lines)
+            )
+    if grounded_candidates:
+        ref_lines = [
+            (
+                f"- [{c.source}] {c.name}"
+                + (f" ({c.brand})" if c.brand else "")
+                + f" per {c.serving_description}: "
+                + f"{c.nutrients_per_serving.calories} kcal, "
+                + f"{c.nutrients_per_serving.protein_g}g P, "
+                + f"{c.nutrients_per_serving.carbs_g}g C, "
+                + f"{c.nutrients_per_serving.fat_g}g F, "
+                + f"{c.nutrients_per_serving.sodium_mg}mg Na"
+            )
+            for c in grounded_candidates
+        ]
+        sections.append("Nutrition database references:\n" + "\n".join(ref_lines))
+    return "\n\n".join(sections)
+
+
+def detect_suspicious_dish_split(raw_text: str, result: MealAnalysisResponse) -> list[str]:
+    """Detect well-known composite dishes mistakenly split into raw base ingredients."""
+    lower_raw = raw_text.lower()
+    item_names = {item.name.strip().lower() for item in result.items}
+    warnings: list[str] = []
+
+    composite_pairs = [
+        ("orange chicken", {"orange", "chicken"}),
+        ("lemon chicken", {"lemon", "chicken"}),
+        ("pineapple pizza", {"pineapple", "pizza"}),
+        ("peanut butter", {"peanut", "butter"}),
+        ("french toast", {"french", "toast"}),
+        ("egg roll", {"egg", "roll"}),
+    ]
+    for phrase, bad_parts in composite_pairs:
+        if phrase in lower_raw and bad_parts.issubset(item_names):
+            warnings.append(f"Composite dish '{phrase}' was split into {sorted(bad_parts)}")
+    return warnings
+
+
+class OllamaDishAnalyzer:
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:11434",
+        model: str = "gemma3:12b",
+        timeout_seconds: float = 120.0,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.timeout_seconds = timeout_seconds
+        self._client = client
+
+    def _http(self) -> tuple[httpx.Client, bool]:
+        if self._client is not None:
+            return self._client, False
+        return httpx.Client(timeout=self.timeout_seconds), True
+
+    def analyze_meal(
+        self,
+        *,
+        description: str,
+        restaurant: str | None = None,
+        audio_transcript: str | None = None,
+        image_paths: list[Path] | None = None,
+        clarification_answers: list[dict[str, str]] | None = None,
+        grounded_candidates: list[GroundedFoodCandidate] | None = None,
+    ) -> MealAnalysisResponse:
+        user_content = build_user_prompt(
+            description=description,
+            restaurant=restaurant,
+            audio_transcript=audio_transcript,
+            clarification_answers=clarification_answers,
+            grounded_candidates=grounded_candidates,
+        )
+        user_msg: dict[str, Any] = {"role": "user", "content": user_content}
+        if image_paths:
+            user_msg["images"] = [encode_image_base64(p) for p in image_paths if p.is_file()]
+
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "stream": False,
+            "keep_alive": 0,
+            "format": MealAnalysisResponse.model_json_schema(),
+            "options": {
+                "temperature": 0.1,
+                "repeat_penalty": 1.15,
+                "num_predict": 1024,
+            },
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                user_msg,
+            ],
+        }
+
+        http, owns = self._http()
+        try:
+            resp = http.post(f"{self.base_url}/api/chat", json=payload)
+            resp.raise_for_status()
+            body = resp.json()
+            raw_json = body["message"]["content"]
+            parsed = MealAnalysisResponse.model_validate(json.loads(raw_json))
+            # Ensure net_carbs_g stays consistent on every returned item
+            for item in parsed.items:
+                item.nutrients.net_carbs_g = round(
+                    max(0.0, item.nutrients.carbs_g - item.nutrients.fiber_g), 1
+                )
+            return parsed
+        finally:
+            if owns:
+                http.close()
+
+    def evict_vram(self) -> None:
+        """Explicitly unload the model from GPU VRAM (keep_alive=0)."""
+        http, owns = self._http()
+        try:
+            http.post(
+                f"{self.base_url}/api/generate",
+                json={"model": self.model, "prompt": "", "keep_alive": 0, "stream": False},
+            )
+        except httpx.HTTPError:
+            pass
+        finally:
+            if owns:
+                http.close()
+
+    def list_loaded_models(self) -> list[str]:
+        """Query Ollama /api/ps to verify whether any models remain in VRAM."""
+        http, owns = self._http()
+        try:
+            resp = http.get(f"{self.base_url}/api/ps")
+            resp.raise_for_status()
+            data = resp.json()
+            models = data.get("models", [])
+            return [str(m.get("name", "")) for m in models if isinstance(m, dict)]
+        finally:
+            if owns:
+                http.close()

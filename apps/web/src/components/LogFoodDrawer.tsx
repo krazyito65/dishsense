@@ -1,0 +1,332 @@
+import type { MealSlot } from "@dishsense/shared";
+import { Barcode, Camera, Mic, Store, X, Zap } from "lucide-react";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { queueMealEntry } from "../lib/dataClient.js";
+import { SlideOverDrawer } from "./SlideOverDrawer.js";
+
+interface SpeechRecognitionInstance {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+interface LogFoodDrawerProps {
+  open: boolean;
+  initialSlot: MealSlot;
+  canForceProcess?: boolean;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}
+
+const SLOTS: readonly { id: MealSlot; label: string }[] = [
+  { id: "breakfast", label: "Breakfast" },
+  { id: "lunch", label: "Lunch" },
+  { id: "dinner", label: "Dinner" },
+  { id: "snack", label: "Snack" },
+];
+
+export function LogFoodDrawer({
+  open,
+  initialSlot,
+  canForceProcess = false,
+  onClose,
+  onSaved,
+}: LogFoodDrawerProps) {
+  const [mealSlot, setMealSlot] = useState<MealSlot>(initialSlot);
+  const [mealText, setMealText] = useState("");
+  const [restaurant, setRestaurant] = useState("");
+  const [barcodeInput, setBarcodeInput] = useState("");
+  const [photoFiles, setPhotoFiles] = useState<File[]>([]);
+  const [showRestaurant, setShowRestaurant] = useState(false);
+  const [showBarcode, setShowBarcode] = useState(false);
+  const [analyzeNow, setAnalyzeNow] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setMealSlot(initialSlot);
+      setError(null);
+      if (!canForceProcess) {
+        setAnalyzeNow(false);
+      }
+    }
+  }, [open, initialSlot, canForceProcess]);
+
+  const handlePhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.files) return;
+    const next = [...photoFiles, ...Array.from(e.target.files)].slice(0, 4);
+    setPhotoFiles(next);
+  };
+
+  const handleDictate = () => {
+    const w = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionInstance;
+      webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
+    };
+    const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+    if (!Ctor) {
+      setError("Voice dictation isn't available in this browser. You can type or use the mobile app.");
+      return;
+    }
+    const recognition = new Ctor();
+    recognition.continuous = false;
+    recognition.interimResults = false;
+    recognition.lang = "en-US";
+    recognition.onresult = (event) => {
+      const text = event.results[0]?.[0]?.transcript ?? "";
+      if (text) {
+        setMealText((prev) => (prev ? `${prev} ${text}` : text));
+      }
+    };
+    recognition.onend = () => setListening(false);
+    setError(null);
+    setListening(true);
+    recognition.start();
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!mealText.trim() && !barcodeInput.trim() && photoFiles.length === 0) {
+      setError("Add a short description, photo, or barcode to save this meal.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const barcodes = barcodeInput
+        .split(",")
+        .map((c) => c.trim())
+        .filter(Boolean)
+        .map((code) => ({ code, servings: 1 }));
+      await queueMealEntry({
+        text: mealText.trim(),
+        restaurant: restaurant.trim() || undefined,
+        mealSlot,
+        barcodes,
+        photoFiles,
+        forceProcess: canForceProcess && analyzeNow,
+      });
+      setMealText("");
+      setRestaurant("");
+      setBarcodeInput("");
+      setPhotoFiles([]);
+      setShowRestaurant(false);
+      setShowBarcode(false);
+      setAnalyzeNow(false);
+      await onSaved();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save meal.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SlideOverDrawer
+      open={open}
+      onClose={onClose}
+      title="Log a Meal"
+      subtitle="Describe whole dishes naturally — we'll keep things like orange chicken together."
+      footer={
+        <div className="flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200 dark:hover:bg-stone-800"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="log-food-form"
+            disabled={busy}
+            className="rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
+          >
+            {busy ? "Saving..." : "Save Meal"}
+          </button>
+        </div>
+      }
+    >
+      <form id="log-food-form" onSubmit={(e) => void handleSubmit(e)} className="space-y-5">
+        {/* Meal Slot Pills */}
+        <div>
+          <label className="mb-2 block text-xs font-medium text-stone-500 dark:text-stone-400">
+            Meal
+          </label>
+          <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-stone-100 p-1 dark:bg-stone-900">
+            {SLOTS.map((slot) => (
+              <button
+                key={slot.id}
+                type="button"
+                onClick={() => setMealSlot(slot.id)}
+                className={`rounded-xl py-2 text-xs font-semibold transition-all ${
+                  mealSlot === slot.id
+                    ? "bg-white text-stone-900 shadow-sm dark:bg-[#2A2622] dark:text-stone-50"
+                    : "text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100"
+                }`}
+              >
+                {slot.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Main Natural-Language Input */}
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <label
+              htmlFor="meal-description"
+              className="text-xs font-medium text-stone-500 dark:text-stone-400"
+            >
+              What did you eat?
+            </label>
+            <button
+              type="button"
+              onClick={handleDictate}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                listening
+                  ? "bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300"
+                  : "bg-teal-50 text-teal-700 hover:bg-teal-100 dark:bg-teal-500/15 dark:text-teal-300"
+              }`}
+            >
+              <Mic className="h-3.5 w-3.5" />
+              {listening ? "Listening..." : "Speak"}
+            </button>
+          </div>
+          <textarea
+            id="meal-description"
+            rows={4}
+            autoFocus
+            value={mealText}
+            onChange={(e) => setMealText(e.target.value)}
+            placeholder='Example: "Orange chicken and half super greens from Panda Express, with 20 oz water"'
+            className="w-full resize-none rounded-2xl border border-stone-200 bg-[#FAF8F5] px-4 py-3 text-sm leading-relaxed text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/15 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100 dark:placeholder:text-stone-500 dark:focus:bg-stone-900"
+          />
+        </div>
+
+        {/* Optional Attachment Pills (tucked away cleanly until needed) */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-medium text-stone-700 transition-colors hover:border-teal-600/40 hover:bg-teal-50/50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200 dark:hover:bg-stone-800">
+              <Camera className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
+              {photoFiles.length > 0 ? `Add photo (${photoFiles.length}/4)` : "Photo"}
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={handlePhotoChange}
+              />
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setShowRestaurant((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                showRestaurant || restaurant
+                  ? "border-teal-600/40 bg-teal-50 text-teal-800 dark:border-teal-500/40 dark:bg-teal-500/15 dark:text-teal-200"
+                  : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200"
+              }`}
+            >
+              <Store className="h-3.5 w-3.5" />
+              Restaurant
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowBarcode((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                showBarcode || barcodeInput
+                  ? "border-teal-600/40 bg-teal-50 text-teal-800 dark:border-teal-500/40 dark:bg-teal-500/15 dark:text-teal-200"
+                  : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200"
+              }`}
+            >
+              <Barcode className="h-3.5 w-3.5" />
+              Barcode
+            </button>
+          </div>
+
+          {showRestaurant && (
+            <input
+              type="text"
+              value={restaurant}
+              onChange={(e) => setRestaurant(e.target.value)}
+              placeholder="Restaurant or brand name"
+              className="w-full rounded-xl border border-stone-200 bg-[#FAF8F5] px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+            />
+          )}
+
+          {showBarcode && (
+            <input
+              type="text"
+              value={barcodeInput}
+              onChange={(e) => setBarcodeInput(e.target.value)}
+              placeholder="Enter barcode number(s), separated by commas"
+              className="w-full rounded-xl border border-stone-200 bg-[#FAF8F5] px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+            />
+          )}
+
+          {photoFiles.length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {photoFiles.map((file, idx) => (
+                <div
+                  key={`${file.name}-${idx}`}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-[#FAF8F5] px-2.5 py-1 text-xs text-stone-700 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200"
+                >
+                  <span className="max-w-[140px] truncate">{file.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setPhotoFiles((prev) => prev.filter((_, i) => i !== idx))}
+                    className="text-stone-400 hover:text-rose-600"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Immediate Analysis Toggle (Admin Only) */}
+        {canForceProcess ? (
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-stone-200/80 bg-[#FAF8F5] px-4 py-3 dark:border-stone-800 dark:bg-stone-900/70">
+            <div className="flex items-start gap-2.5">
+              <Zap className="mt-0.5 h-4 w-4 text-teal-700 dark:text-teal-400" />
+              <div>
+                <div className="text-xs font-semibold text-stone-800 dark:text-stone-100">
+                  Analyze right away
+                </div>
+                <div className="text-[11px] text-stone-500 dark:text-stone-400">
+                  Otherwise your PC calculates nutrition next time it&apos;s idle.
+                </div>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={analyzeNow}
+              onChange={(e) => setAnalyzeNow(e.target.checked)}
+              className="h-4 w-4 accent-teal-700"
+            />
+          </label>
+        ) : (
+          <p className="rounded-2xl border border-stone-200/80 bg-[#FAF8F5] px-4 py-2.5 text-[11px] text-stone-500 dark:border-stone-800 dark:bg-stone-900/70 dark:text-stone-400">
+            Your meal will be analyzed automatically next time the PC is idle.
+          </p>
+        )}
+
+        {error && (
+          <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+            {error}
+          </p>
+        )}
+      </form>
+    </SlideOverDrawer>
+  );
+}

@@ -1,0 +1,84 @@
+{
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "runtime": "nodejs24",
+      "ignore": [
+        "node_modules",
+        ".git",
+        "firebase-debug.log",
+        "firebase-debug.*.log",
+        "tests",
+        "src"
+      ],
+      "predeploy": [
+        "npm run build:shared",
+        "npm run build --workspace=@dishsense/functions"
+      ]
+    }
+  ],
+  "hosting": {
+    "public": "apps/web/dist",
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "rewrites": [
+      {
+        "source": "/api/share/**",
+        "function": {
+          "functionId": "getSharedLogData",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "/api/account/delete",
+        "function": {
+          "functionId": "deleteUserAccount",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "/api/auth/bootstrap",
+        "function": {
+          "functionId": "bootstrapAccountSession",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "/api/admin/action",
+        "function": {
+          "functionId": "adminManageAccounts",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "**",
+        "destination": "/index.html"
+      }
+    ],
+    "headers": [
+      {
+        "source": "**",
+        "headers": [
+          { "key": "X-Content-Type-Options", "value": "nosniff" },
+          { "key": "X-Frame-Options", "value": "DENY" },
+          { "key": "Referrer-Policy", "value": "no-referrer" }
+        ]
+      }
+    ]
+  },
+  "emulators": {
+    "auth": { "port": 9099 },
+    "firestore": { "port": 8080 },
+    "functions": { "port": 5001 },
+    "storage": { "port": 9199 },
+    "hosting": { "port": 5000 },
+    "ui": { "enabled": true }
+  }
+}

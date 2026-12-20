@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DishSense — Food &amp; Water Journal</title>
+    <script>
+      try {
+        if (localStorage.getItem("dishsense.theme") === "dark") {
+          document.documentElement.classList.add("dark");
+          document.documentElement.style.colorScheme = "dark";
+        } else {
+          document.documentElement.style.colorScheme = "light";
+        }
+      } catch (_) {}
+    </script>
+  </head>
+  <body class="bg-[#FAF8F5] text-stone-900 antialiased dark:bg-[#141210] dark:text-stone-100">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

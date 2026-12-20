@@ -1,0 +1,112 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Allow any federated OAuth provider (Google, Apple, GitHub, Microsoft, OIDC)
+    // while strictly blocking anonymous and email/password sessions.
+    function isAuthenticatedFederated() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.auth.token.firebase.sign_in_provider != 'password';
+    }
+
+    function isFederatedOAuthUser(uid) {
+      return isAuthenticatedFederated() && request.auth.uid == uid;
+    }
+
+    function isApprovedAccount(uid) {
+      return isFederatedOAuthUser(uid)
+        && exists(/databases/$(database)/documents/accountDirectory/$(uid))
+        && get(/databases/$(database)/documents/accountDirectory/$(uid)).data.accountStatus == 'approved';
+    }
+
+    function isActiveAdmin() {
+      return isAuthenticatedFederated()
+        && exists(/databases/$(database)/documents/accountDirectory/$(request.auth.uid))
+        && get(/databases/$(database)/documents/accountDirectory/$(request.auth.uid)).data.accountStatus == 'approved'
+        && get(/databases/$(database)/documents/accountDirectory/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isUtcIsoString(value) {
+      return value is string
+        && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$');
+    }
+
+    // Owner profile and ALL nested subcollections (entries, waterLogs, shareLinks, devices, system).
+    // STRICT PRIVACY INVARIANT: Admins do NOT have read or write access here unless a user
+    // explicitly creates a revocable Share Link.
+    match /users/{uid} {
+      allow read: if isApprovedAccount(uid);
+      allow create, update: if isApprovedAccount(uid)
+        && (!('createdAtUtc' in request.resource.data) || isUtcIsoString(request.resource.data.createdAtUtc));
+      allow delete: if isApprovedAccount(uid);
+
+      match /entries/{entryId} {
+        allow read: if isApprovedAccount(uid);
+        allow create, update: if isApprovedAccount(uid)
+          && isUtcIsoString(request.resource.data.loggedAtUtc)
+          && isUtcIsoString(request.resource.data.createdAtUtc)
+          && (!('forceProcess' in request.resource.data)
+              || request.resource.data.forceProcess != true
+              || isActiveAdmin());
+        allow delete: if isApprovedAccount(uid);
+      }
+
+      match /waterLogs/{waterId} {
+        allow read: if isApprovedAccount(uid);
+        allow create, update: if isApprovedAccount(uid)
+          && isUtcIsoString(request.resource.data.loggedAtUtc);
+        allow delete: if isApprovedAccount(uid);
+      }
+
+      match /shareLinks/{linkId} {
+        allow read: if isApprovedAccount(uid);
+        allow create, update: if isApprovedAccount(uid)
+          && isUtcIsoString(request.resource.data.createdAtUtc)
+          && request.resource.data.tokenHash is string
+          && request.resource.data.tokenHash.matches('^[a-f0-9]{64}$');
+        allow delete: if isApprovedAccount(uid);
+      }
+
+      match /{subcollection}/{docId} {
+        allow read, write: if isApprovedAccount(uid)
+          && subcollection != 'entries'
+          && subcollection != 'waterLogs'
+          && subcollection != 'shareLinks';
+      }
+    }
+
+    // Non-health governance directory (writes strictly via Admin SDK Cloud Functions).
+    match /accountDirectory/{targetUid} {
+      allow read: if isFederatedOAuthUser(targetUid) || isActiveAdmin();
+      allow write: if false;
+    }
+
+    // Global enrollment config ('invite_only' vs 'open') readable by signed-in federated users.
+    match /systemConfig/{docId} {
+      allow read: if isAuthenticatedFederated();
+      allow write: if false;
+    }
+
+    // Pre-approved invites & ban list (read-only for active admins; writes Admin SDK only).
+    match /preApprovedInvites/{inviteId} {
+      allow read: if isActiveAdmin();
+      allow write: if false;
+    }
+
+    match /bannedIdentities/{banKey} {
+      allow read: if isActiveAdmin();
+      allow write: if false;
+    }
+
+    // Server-only SHA3-256 share token lookup index (Admin SDK / Cloud Functions only).
+    match /shareTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

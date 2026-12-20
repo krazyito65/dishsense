@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Build outputs
+dist/
+lib/
+build/
+coverage/
+*.tsbuildinfo
+
+# Environment & Secrets (NEVER commit real values)
+.env
+.env.*
+!.env.example
+!.env.*.example
+.firebaserc
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+worker/secrets/
+worker/cache/
+*.pem
+*.key
+service-account*.json
+google-services.json
+GoogleService-Info.plist
+
+# Python / uv
+worker/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Mobile / Expo
+.expo/
+*.apk
+*.aab
+*.ipa
+apps/mobile/android/
+apps/mobile/ios/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/

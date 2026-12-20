@@ -1,0 +1,32 @@
+[
+  {
+    "id": "orange_chicken_chow_mein",
+    "description": "Had orange chicken and half chow mein with 20 oz water",
+    "restaurant": "Panda Express",
+    "expect_whole_dish_tokens": ["orange chicken"],
+    "forbid_split_pairs": [["orange", "chicken"]],
+    "expect_clarification": false,
+    "expect_water_ml_approx": 591.5,
+    "min_sodium_mg": 400
+  },
+  {
+    "id": "ambiguous_soup",
+    "description": "Had a bowl of soup and some crackers",
+    "restaurant": null,
+    "expect_whole_dish_tokens": ["soup"],
+    "forbid_split_pairs": [],
+    "expect_clarification": true,
+    "expect_water_ml_approx": null,
+    "min_sodium_mg": 200
+  },
+  {
+    "id": "scrambled_eggs_toast",
+    "description": "Two scrambled eggs with butter and one slice of whole wheat toast",
+    "restaurant": null,
+    "expect_whole_dish_tokens": ["egg"],
+    "forbid_split_pairs": [],
+    "expect_clarification": false,
+    "expect_water_ml_approx": null,
+    "min_sodium_mg": 100
+  }
+]

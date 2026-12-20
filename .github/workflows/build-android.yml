@@ -1,0 +1,45 @@
+name: Build Android Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - run: npm ci
+      - run: npm run build:shared
+      - name: Prebuild and assemble Android APK
+        working-directory: apps/mobile
+        env:
+          EXPO_PUBLIC_APP_NAME: DishSense
+          EXPO_PUBLIC_ANDROID_PACKAGE: ${{ vars.ANDROID_PACKAGE || 'org.dishsense.app' }}
+        run: |
+          npx expo prebuild --platform android --non-interactive
+          cd android
+          ./gradlew assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dishsense-android-apk
+          path: apps/mobile/android/app/build/outputs/apk/release/*.apk
+      - name: Attach APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: apps/mobile/android/app/build/outputs/apk/release/*.apk

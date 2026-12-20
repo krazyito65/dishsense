@@ -1,0 +1,49 @@
+[project]
+name = "dishsense-worker"
+version = "0.1.0"
+description = "Idle- and game-aware local Ollama + faster-whisper worker for DishSense."
+license = "Apache-2.0"
+requires-python = ">=3.15"
+dependencies = [
+    "firebase-admin>=7.8.0",
+    "httpx>=0.28.1",
+    "faster-whisper>=1.2.1",
+    "psutil>=7.2.2",
+    "Pillow>=13.0.0",
+    "pydantic>=2.14.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "mypy>=2.5.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dishsense_worker"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py315"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.15"
+strict = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.uv]
+# onnxruntime does not yet publish cp315 wheels; faster-whisper only imports it lazily for vad_filter=True.
+override-dependencies = [
+    "onnxruntime>=1.14; python_version < '3.15'",
+]

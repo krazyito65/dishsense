@@ -1,0 +1,33 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "group:allNonMajor", ":dependencyDashboard"],
+  "schedule": ["before 7am on monday"],
+  "labels": ["dependencies"],
+  "packageRules": [
+    {
+      "matchManagers": ["nvm", "pep621", "pyenv"],
+      "groupName": "base toolset runtimes",
+      "automerge": false
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "npm non-major updates"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "python worker non-major updates"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "fileMatch": ["^worker/\\.python-version$"],
+      "matchStrings": ["^(?<currentValue>\\d+\\.\\d+)$"],
+      "depNameTemplate": "python",
+      "datasourceTemplate": "endoflife-date",
+      "versioningTemplate": "semver-coerced"
+    }
+  ]
+}

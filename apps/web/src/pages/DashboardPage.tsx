@@ -1,0 +1,567 @@
+import {
+  flOzToMl,
+  formatLocalTime,
+  formatSodiumValue,
+  getLocalDayKey,
+  shiftDayKey,
+  todayLocalDayKey,
+  type FoodEntry,
+  type MealSlot,
+  type MetricKey,
+  type UserProfile,
+  type WaterLog,
+} from "@dishsense/shared";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Droplets,
+  Edit3,
+  MessageCircleQuestion,
+  Plus,
+  Sparkles,
+  Utensils,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { EditMealDrawer } from "../components/EditMealDrawer.js";
+import { LogFoodDrawer } from "../components/LogFoodDrawer.js";
+import { LogWaterDrawer } from "../components/LogWaterDrawer.js";
+import { MetricRingCard } from "../components/MetricRingCard.js";
+import { addWaterLog, answerClarification, triggerProcessNow } from "../lib/dataClient.js";
+
+interface DashboardPageProps {
+  profile: UserProfile;
+  isAdmin: boolean;
+  entries: FoodEntry[];
+  waterLogs: WaterLog[];
+  viewerTimeZone: string;
+  selectedDay: string;
+  onSelectDay: (dayKey: string) => void;
+  onRefresh: () => Promise<void>;
+}
+
+const MEAL_GROUPS: readonly { id: MealSlot; title: string; emptyHint: string }[] = [
+  { id: "breakfast", title: "Breakfast", emptyHint: "Nothing logged for breakfast yet." },
+  { id: "lunch", title: "Lunch", emptyHint: "Nothing logged for lunch yet." },
+  { id: "dinner", title: "Dinner", emptyHint: "Nothing logged for dinner yet." },
+  { id: "snack", title: "Snacks", emptyHint: "No snacks logged today." },
+];
+
+function friendlyDayHeading(dayKey: string, todayKey: string): string {
+  if (dayKey === todayKey) return "Today";
+  if (dayKey === shiftDayKey(todayKey, -1)) return "Yesterday";
+  if (dayKey === shiftDayKey(todayKey, 1)) return "Tomorrow";
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!match) return dayKey;
+  const anchor = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0),
+  );
+  return new Intl.DateTimeFormat(undefined, {
+    timeZone: "UTC",
+    weekday: "long",
+    month: "short",
+    day: "numeric",
+  }).format(anchor);
+}
+
+function formatSubtitleDate(dayKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!match) return dayKey;
+  const anchor = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0),
+  );
+  return new Intl.DateTimeFormat(undefined, {
+    timeZone: "UTC",
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  }).format(anchor);
+}
+
+function friendlySourceLabel(source: string): string {
+  switch (source) {
+    case "openfoodfacts":
+      return "Barcode";
+    case "usda":
+      return "Verified";
+    case "manual":
+      return "Edited";
+    default:
+      return "Estimated";
+  }
+}
+
+export function DashboardPage({
+  profile,
+  isAdmin,
+  entries,
+  waterLogs,
+  viewerTimeZone,
+  selectedDay,
+  onSelectDay,
+  onRefresh,
+}: DashboardPageProps) {
+  const todayKey = todayLocalDayKey(viewerTimeZone);
+  const [foodDrawerOpen, setFoodDrawerOpen] = useState(false);
+  const [foodDrawerSlot, setFoodDrawerSlot] = useState<MealSlot>("lunch");
+  const [waterDrawerOpen, setWaterDrawerOpen] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<FoodEntry | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [quickToast, setQuickToast] = useState<string | null>(null);
+
+  const dayEntries = useMemo(
+    () => entries.filter((e) => getLocalDayKey(e.loggedAtUtc, viewerTimeZone) === selectedDay),
+    [entries, viewerTimeZone, selectedDay],
+  );
+
+  const dayWaterLogs = useMemo(
+    () => waterLogs.filter((w) => getLocalDayKey(w.loggedAtUtc, viewerTimeZone) === selectedDay),
+    [waterLogs, viewerTimeZone, selectedDay],
+  );
+
+  const dayTotals = useMemo(() => {
+    const totals: Record<MetricKey, number> = {
+      calories: 0,
+      protein_g: 0,
+      carbs_g: 0,
+      fat_g: 0,
+      sodium_mg: 0,
+      fiber_g: 0,
+      sugar_g: 0,
+      net_carbs_g: 0,
+      saturated_fat_g: 0,
+      cholesterol_mg: 0,
+      water_ml: 0,
+    };
+    for (const entry of dayEntries) {
+      if (entry.status !== "completed") continue;
+      totals.calories += entry.totals.calories;
+      totals.protein_g += entry.totals.protein_g;
+      totals.carbs_g += entry.totals.carbs_g;
+      totals.fat_g += entry.totals.fat_g;
+      totals.sodium_mg += entry.totals.sodium_mg;
+      totals.fiber_g += entry.totals.fiber_g;
+      totals.sugar_g += entry.totals.sugar_g;
+      totals.net_carbs_g += entry.totals.net_carbs_g;
+      totals.saturated_fat_g += entry.totals.saturated_fat_g;
+      totals.cholesterol_mg += entry.totals.cholesterol_mg;
+    }
+    for (const log of dayWaterLogs) {
+      totals.water_ml += log.amountMl;
+    }
+    return totals;
+  }, [dayEntries, dayWaterLogs]);
+
+  const pendingClarifications = useMemo(
+    () => entries.filter((e) => e.status === "needs_clarification" && e.clarifications.length > 0),
+    [entries],
+  );
+
+  const waterGoalMl = profile.goals.water_ml?.target ?? profile.goals.water_ml?.min ?? 1893;
+
+  const openLogForSlot = (slot: MealSlot) => {
+    setFoodDrawerSlot(slot);
+    setFoodDrawerOpen(true);
+  };
+
+  const handleQuickBottle = async () => {
+    setBusy(true);
+    try {
+      await addWaterLog(flOzToMl(16), "Quick bottle");
+      await onRefresh();
+      setQuickToast("Added 16 fl oz water");
+      setTimeout(() => setQuickToast(null), 2400);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const gridColsClass =
+    profile.pinnedMetrics.length <= 2
+      ? "sm:grid-cols-2"
+      : profile.pinnedMetrics.length === 3
+        ? "sm:grid-cols-3"
+        : "grid-cols-2 lg:grid-cols-4";
+
+  return (
+    <div className="space-y-6">
+      {/* Calm Header & Friendly Date Navigation */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-50">
+            {friendlyDayHeading(selectedDay, todayKey)}
+          </h1>
+          <p className="mt-0.5 text-sm text-stone-500 dark:text-stone-400">
+            {formatSubtitleDate(selectedDay)}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {selectedDay !== todayKey && (
+            <button
+              type="button"
+              onClick={() => onSelectDay(todayKey)}
+              className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-[#1E1B18] dark:text-stone-200 dark:hover:bg-stone-800"
+            >
+              Jump to Today
+            </button>
+          )}
+          <div className="flex items-center rounded-xl border border-stone-200 bg-white p-0.5 shadow-xs dark:border-stone-800 dark:bg-[#1E1B18]">
+            <button
+              type="button"
+              onClick={() => onSelectDay(shiftDayKey(selectedDay, -1))}
+              aria-label="Previous day"
+              className="rounded-lg p-2 text-stone-600 hover:bg-stone-100 dark:text-stone-300 dark:hover:bg-stone-800"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectDay(shiftDayKey(selectedDay, 1))}
+              aria-label="Next day"
+              className="rounded-lg p-2 text-stone-600 hover:bg-stone-100 dark:text-stone-300 dark:hover:bg-stone-800"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Hero Rings Card + Prominent Drawer Triggers */}
+      <section className="soft-card rounded-3xl border border-stone-200/80 bg-white p-5 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
+              Daily Summary
+            </h2>
+            <p className="text-xs text-stone-500 dark:text-stone-400">
+              Your pinned goals and limits at a glance
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleQuickBottle()}
+              className="rounded-full border border-sky-200 bg-sky-50/70 px-3.5 py-2 text-xs font-semibold text-sky-700 transition-colors hover:bg-sky-100 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300 dark:hover:bg-sky-500/20"
+            >
+              +16 oz
+            </button>
+            <button
+              type="button"
+              onClick={() => setWaterDrawerOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-white px-4 py-2 text-sm font-semibold text-sky-700 shadow-xs transition-all hover:border-sky-400 hover:bg-sky-50 dark:border-sky-500/40 dark:bg-[#24201C] dark:text-sky-300 dark:hover:bg-sky-500/15"
+            >
+              <Droplets className="h-4 w-4" />
+              Water
+            </button>
+            <button
+              type="button"
+              onClick={() => openLogForSlot("lunch")}
+              className="inline-flex items-center gap-1.5 rounded-full bg-teal-700 px-5 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-teal-800 active:scale-[0.99] dark:bg-teal-600 dark:hover:bg-teal-500"
+            >
+              <Plus className="h-4 w-4" />
+              Log Food
+            </button>
+          </div>
+        </div>
+
+        <div className={`grid gap-3.5 ${gridColsClass}`}>
+          {profile.pinnedMetrics.map((metric) => (
+            <MetricRingCard
+              key={metric}
+              metric={metric}
+              actual={dayTotals[metric]}
+              rule={profile.goals[metric]}
+              unitPrefs={profile.unitPrefs}
+            />
+          ))}
+        </div>
+
+        {quickToast && (
+          <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-3 py-1 text-xs font-medium text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
+            <Droplets className="h-3.5 w-3.5" />
+            {quickToast}
+          </div>
+        )}
+      </section>
+
+      {/* Conversational Clarifying Question Prompt */}
+      {pendingClarifications.length > 0 && (
+        <section className="rounded-3xl border border-amber-200 bg-amber-50/80 p-5 dark:border-amber-500/30 dark:bg-amber-950/20">
+          <div className="mb-3 flex items-center gap-2 text-amber-800 dark:text-amber-300">
+            <MessageCircleQuestion className="h-5 w-5" />
+            <h2 className="text-sm font-semibold">Quick question to improve accuracy</h2>
+          </div>
+
+          <div className="space-y-3">
+            {pendingClarifications.map((entry) =>
+              entry.clarifications.map((q) => (
+                <div
+                  key={`${entry.id}-${q.id}`}
+                  className="rounded-2xl border border-amber-200/80 bg-white p-4 dark:border-amber-500/20 dark:bg-[#1E1B18]"
+                >
+                  <div className="text-xs text-stone-500 dark:text-stone-400">
+                    For your <span className="capitalize font-medium">{entry.mealSlot}</span>:{" "}
+                    <span className="text-stone-700 dark:text-stone-200">
+                      &ldquo;{entry.rawInput.text}&rdquo;
+                    </span>
+                  </div>
+                  <p className="mt-1 text-sm font-semibold text-stone-900 dark:text-stone-50">
+                    {q.question}
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {q.options.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          await answerClarification(entry.id, q.id, opt, {
+                            forceProcess: isAdmin,
+                          });
+                          await onRefresh();
+                          setBusy(false);
+                        }}
+                        className="rounded-full border border-amber-300 bg-amber-50 px-3.5 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200 dark:hover:bg-amber-500/20"
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-3 flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="Or type a short answer..."
+                      value={replyDrafts[q.id] ?? ""}
+                      onChange={(e) => setReplyDrafts((d) => ({ ...d, [q.id]: e.target.value }))}
+                      className="flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3.5 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || !(replyDrafts[q.id] ?? "").trim()}
+                      onClick={async () => {
+                        const ans = (replyDrafts[q.id] ?? "").trim();
+                        if (!ans) return;
+                        setBusy(true);
+                        await answerClarification(entry.id, q.id, ans, {
+                          forceProcess: isAdmin,
+                        });
+                        setReplyDrafts((d) => ({ ...d, [q.id]: "" }));
+                        await onRefresh();
+                        setBusy(false);
+                      }}
+                      className="rounded-xl bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-40"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
+              )),
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Grouped Meal Journal */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
+            Meal Journal
+          </h2>
+          <span className="text-xs text-stone-500 dark:text-stone-400">
+            {dayEntries.length} {dayEntries.length === 1 ? "entry" : "entries"}
+          </span>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          {MEAL_GROUPS.map((group) => {
+            const slotEntries = dayEntries.filter((e) => e.mealSlot === group.id);
+            const completedInSlot = slotEntries.filter((e) => e.status === "completed");
+            const slotProtein = Math.round(
+              completedInSlot.reduce((sum, e) => sum + e.totals.protein_g, 0) * 10,
+            ) / 10;
+            const slotCarbs = Math.round(
+              completedInSlot.reduce((sum, e) => sum + e.totals.carbs_g, 0) * 10,
+            ) / 10;
+            const slotSodium = Math.round(
+              completedInSlot.reduce((sum, e) => sum + e.totals.sodium_mg, 0),
+            );
+
+            return (
+              <div
+                key={group.id}
+                className="soft-card flex flex-col rounded-3xl border border-stone-200/80 bg-white p-5 dark:border-stone-800 dark:bg-[#1E1B18]"
+              >
+                <div className="flex items-center justify-between gap-2 pb-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-stone-900 dark:text-stone-50">
+                      {group.title}
+                    </h3>
+                    {completedInSlot.length > 0 && (
+                      <p className="mt-0.5 text-[11px] text-stone-500 dark:text-stone-400">
+                        {slotProtein}g protein · {slotCarbs}g carbs ·{" "}
+                        {formatSodiumValue(slotSodium, profile.unitPrefs.sodiumDisplay)}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openLogForSlot(group.id)}
+                    className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-[#FAF8F5] px-3 py-1 text-xs font-medium text-stone-700 transition-colors hover:border-teal-600/40 hover:bg-teal-50 hover:text-teal-800 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200 dark:hover:bg-stone-800"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Add
+                  </button>
+                </div>
+
+                {slotEntries.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-stone-200 bg-[#FAF8F5]/60 px-4 py-7 text-center dark:border-stone-800 dark:bg-[#181512]/60">
+                    <Utensils className="h-4 w-4 text-stone-400" />
+                    <p className="mt-2 text-xs text-stone-400">{group.emptyHint}</p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {slotEntries.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="rounded-2xl border border-stone-200/70 bg-[#FAF8F5] p-3.5 dark:border-stone-800 dark:bg-[#24201C]"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-stone-900 dark:text-stone-50">
+                              {entry.rawInput.text || "Photo / Barcode Meal"}
+                            </p>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-500 dark:text-stone-400">
+                              <span>{formatLocalTime(entry.loggedAtUtc, viewerTimeZone)}</span>
+                              {entry.rawInput.restaurant && (
+                                <span>· {entry.rawInput.restaurant}</span>
+                              )}
+                              {entry.status === "queued" && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-medium text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
+                                  <Sparkles className="h-2.5 w-2.5" />
+                                  Saved · Analyzing on your PC
+                                </span>
+                              )}
+                              {entry.status === "needs_clarification" && (
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                                  Needs a quick detail
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {isAdmin && entry.status === "queued" && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await triggerProcessNow(entry.id);
+                                  await onRefresh();
+                                }}
+                                className="text-[11px] font-semibold text-teal-700 hover:underline dark:text-teal-400"
+                              >
+                                Analyze now
+                              </button>
+                            )}
+                            {entry.items.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingEntry(entry)}
+                                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-200/70 hover:text-stone-700 dark:hover:bg-stone-800 dark:hover:text-stone-200"
+                                aria-label="Edit meal"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {entry.photoUrls && entry.photoUrls.length > 0 && (
+                          <div className="mt-2.5 flex gap-2 overflow-x-auto">
+                            {entry.photoUrls.map((url, idx) => (
+                              <img
+                                key={url}
+                                src={url}
+                                alt={`Meal photo ${idx + 1}`}
+                                className="h-16 w-16 rounded-xl border border-stone-200 object-cover dark:border-stone-700"
+                              />
+                            ))}
+                          </div>
+                        )}
+
+                        {entry.items.length > 0 && (
+                          <div className="mt-2.5 divide-y divide-stone-200/70 rounded-xl bg-white px-3 py-1 dark:divide-stone-800 dark:bg-[#1E1B18]">
+                            {entry.items.map((item) => (
+                              <div
+                                key={item.id}
+                                className="flex flex-wrap items-center justify-between gap-1.5 py-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-medium text-stone-800 dark:text-stone-100">
+                                    {item.name}
+                                  </span>
+                                  <span className="ml-1.5 text-[11px] text-stone-400">
+                                    {item.portionDescription}
+                                  </span>
+                                  <span className="ml-1.5 rounded-full bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-500 dark:bg-stone-800 dark:text-stone-400">
+                                    {friendlySourceLabel(item.source)}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap gap-2.5 tabular-nums text-[11px] text-stone-600 dark:text-stone-300">
+                                  <span className="font-medium text-teal-700 dark:text-teal-300">
+                                    {item.nutrients.protein_g}g P
+                                  </span>
+                                  <span>{item.nutrients.carbs_g}g C</span>
+                                  <span>
+                                    {formatSodiumValue(
+                                      item.nutrients.sodium_mg,
+                                      profile.unitPrefs.sodiumDisplay,
+                                    )}
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Focused Slide-Over Drawers */}
+      <LogFoodDrawer
+        open={foodDrawerOpen}
+        initialSlot={foodDrawerSlot}
+        canForceProcess={isAdmin}
+        onClose={() => setFoodDrawerOpen(false)}
+        onSaved={onRefresh}
+      />
+
+      <LogWaterDrawer
+        open={waterDrawerOpen}
+        onClose={() => setWaterDrawerOpen(false)}
+        totalWaterMl={dayTotals.water_ml}
+        goalWaterMl={waterGoalMl}
+        quickAmountsOz={profile.waterQuickAmountsOz}
+        unitPrefs={profile.unitPrefs}
+        todayWaterLogs={dayWaterLogs}
+        viewerTimeZone={viewerTimeZone}
+        onSaved={onRefresh}
+      />
+
+      <EditMealDrawer
+        entry={editingEntry}
+        onClose={() => setEditingEntry(null)}
+        onSaved={onRefresh}
+      />
+    </div>
+  );
+}

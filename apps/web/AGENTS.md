@@ -1,0 +1,11 @@
+# Web App Rules (`apps/web/`)
+- Stack: React 19, TypeScript, Vite 8, Tailwind CSS v4 (`@tailwindcss/vite` + `@import "tailwindcss";` + `@custom-variant dark (&:where(.dark, .dark *));`), Recharts 3, Lucide icons.
+- **Design Direction — Warm Minimalist Light-First:**
+  - Always default strictly to **Light Mode** (`#FAF8F5` warm alabaster canvas, pure white elevated cards, warm charcoal `stone-900` typography, calm teal `#0F766E` primary accent, and distinct soft semantic ring colors per metric) with a matching Warm Dark toggle (`dishsense.theme` in `localStorage`).
+  - Use **Hero Rings + Focused Slide-Over Drawers** (`MetricRingCard`, `LogFoodDrawer`, `LogWaterDrawer`, `EditMealDrawer`) rather than cluttered inline forms.
+  - Keep navigation separated cleanly in the desktop left sidebar & mobile bottom bar: `Today`, `Reports`, `Doctor Share`, `Settings`, `Admin`.
+  - **Plain-English UX:** Do not surface raw developer jargon (model names, timezone IDs, enum status strings like `queued` / `paused_user_active` / `ollama_estimate`) directly in primary UI labels; keep extra details in hover tooltips only.
+- Always render timestamps and bucket daily totals in the viewer's local IANA timezone (`@dishsense/shared` `getLocalDayKey`, `formatLocalTime`).
+- Keep zero-config Demo Sandbox mode working whenever `VITE_FIREBASE_API_KEY` is unset so fresh GitHub clones run immediately.
+- Compress meal photos client-side to max `1280px` JPEG (`<= 0.82` quality) before uploading to Cloud Storage.
+- Preserve print-friendly `@media print` light-mode styling on Doctor Reports and `/share/:token`.

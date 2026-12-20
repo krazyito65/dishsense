@@ -1,0 +1,37 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isFederatedOAuthUser(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.auth.token.firebase.sign_in_provider != 'password';
+    }
+
+    function isApprovedAccount(uid) {
+      return isFederatedOAuthUser(uid)
+        && firestore.get(/databases/(default)/documents/accountDirectory/$(uid)).data.accountStatus == 'approved';
+    }
+
+    // STRICT PRIVACY INVARIANT: Admins cannot read or download another user's meal photos or voice memos.
+    match /users/{uid}/entries/{entryId}/{fileName} {
+      allow read: if isApprovedAccount(uid);
+      allow write: if isApprovedAccount(uid)
+        && (
+          request.resource == null
+          || (
+            request.resource.size < 10 * 1024 * 1024
+            && (
+              request.resource.contentType.matches('image/.*')
+              || request.resource.contentType.matches('audio/.*')
+            )
+          )
+        );
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

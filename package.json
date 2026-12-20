@@ -1,0 +1,31 @@
+{
+  "name": "dishsense",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "AI-driven food and water logging platform with local idle-aware Ollama processing, Firebase free-tier sync, doctor share links, and Expo mobile capture.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "functions",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:shared": "npm run build --workspace=@dishsense/shared",
+    "build": "npm run build:shared && npm run build --workspace=@dishsense/functions && npm run build --workspace=@dishsense/web",
+    "typecheck": "npm run build:shared && npm run typecheck --workspace=@dishsense/shared && npm run typecheck --workspace=@dishsense/functions && npm run typecheck --workspace=@dishsense/web && npm run typecheck --workspace=@dishsense/mobile",
+    "test": "npm run test --workspace=@dishsense/shared && npm run test --workspace=@dishsense/functions && npm run test --workspace=@dishsense/web && npm run test --workspace=@dishsense/mobile",
+    "check:secrets": "node scripts/check-no-secrets.mjs",
+    "dev:web": "npm run dev --workspace=@dishsense/web",
+    "dev:mobile": "npm run start --workspace=@dishsense/mobile",
+    "deploy:firebase": "npx firebase-tools deploy"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

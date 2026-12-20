@@ -1,0 +1,97 @@
+{
+  "schemaVersion": "1.0.0",
+  "project": "DishSense",
+  "license": "Apache-2.0",
+  "disclaimerVersion": "2026-12-v1",
+  "lastReviewedUtc": "2026-12-19T00:00:00Z",
+  "constraints": {
+    "maxGpuVramMib": 16384,
+    "idleVramTargetMib": 0,
+    "appleSiliconPortable": true,
+    "cloudMonthlyBudgetUsd": 0,
+    "noPersonalDataInGit": true
+  },
+  "components": [
+    {
+      "id": "ollama_multimodal_llm",
+      "category": "local_ai",
+      "current": "gemma3:12b (Ollama HTTP API, Q4_K_M ~8.1 GB)",
+      "alternatives": ["qwen3-vl:8b", "qwen2.5vl:7b"],
+      "benchmarkScript": "worker/scripts/benchmark_models.py",
+      "rationale": "Unified multimodal vision + conversational culinary reasoning + structured JSON outputs fitting cleanly inside 16 GB VRAM and Apple Silicon unified memory with keep_alive=0 eviction.",
+      "tradeoffs": "Slightly larger than 7B/8B VL models; Qwen-VL retains a modest edge on ultra-dense nutrition label OCR.",
+      "upgradeSignals": [
+        "New open-weight multimodal LLM <=12 GB VRAM with stronger JSON schema adherence and food/label OCR benchmarks",
+        "Native Ollama structured output improvements or faster cold-start unloading"
+      ]
+    },
+    {
+      "id": "speech_to_text",
+      "category": "local_ai",
+      "current": "faster-whisper 1.2.1 (ctranslate2 4.9.4, small.en default)",
+      "alternatives": ["distil-large-v3", "whisper.cpp"],
+      "rationale": "Native prebuilt cp315-win_amd64 wheels, fast local transcription for raw voice memos, and immediate model disposal to keep idle VRAM at 0 MiB.",
+      "tradeoffs": "Optional CUDA acceleration depends on host driver libraries; defaults cleanly to CPU int8 when needed.",
+      "upgradeSignals": [
+        "Remove tool.uv onnxruntime python_version < '3.15' override once onnxruntime publishes cp315 wheels",
+        "Newer low-memory multilingual ASR models with native Python 3.15+ wheels or Apple MLX backends"
+      ]
+    },
+    {
+      "id": "worker_runtime",
+      "category": "runtime",
+      "current": "Python >=3.15 + uv >=0.14",
+      "alternatives": [],
+      "rationale": "Latest stable Python with verified cp315 Windows wheels and ultra-fast reproducible locking via uv.",
+      "tradeoffs": "Requires verifying binary wheels (ctranslate2, grpcio, Pillow, pydantic-core) before bumping minor Python versions.",
+      "upgradeSignals": [
+        "New Python minor release once all worker native wheels publish cp3xx builds on PyPI"
+      ]
+    },
+    {
+      "id": "web_and_functions_runtime",
+      "category": "runtime",
+      "current": "Node.js >=24, npm 12+ workspaces, TypeScript, React 19, Vite 8, Tailwind CSS v4, Recharts 3",
+      "alternatives": [],
+      "rationale": "Matches Firebase Cloud Functions 2nd Gen nodejs24 runtime and shares Zod v4 domain schemas across web, mobile, and functions.",
+      "tradeoffs": "Check Firebase Cloud Functions runtime support table before bumping Node majors.",
+      "upgradeSignals": [
+        "New Node LTS supported by Firebase Cloud Functions 2nd Gen",
+        "React / Vite / Tailwind major releases"
+      ]
+    },
+    {
+      "id": "mobile_runtime",
+      "category": "mobile",
+      "current": "Expo 58, React Native 0.89, Expo Router 58",
+      "alternatives": [],
+      "rationale": "Native Android first with iOS build parity, shared TypeScript types, camera barcode scanning, live speech-to-text, audio recording, and client-side image compression.",
+      "tradeoffs": "Native speech/OAuth plugins require Expo Dev/Preview builds rather than bare Expo Go.",
+      "upgradeSignals": [
+        "New Expo SDK release supporting React Native New Architecture & Android API level targets"
+      ]
+    },
+    {
+      "id": "backend",
+      "category": "cloud",
+      "current": "Firebase Blaze free-tier quotas (Auth multi-OAuth, Firestore UTC, Cloud Storage us-central1, 2nd Gen Functions nodejs24, Hosting)",
+      "alternatives": ["Supabase Free + Cloudflare R2", "Self-hosted VPS (Docker)"],
+      "rationale": "Single managed Google project staying at ~$0/month within 5 GB us-central1 Storage, 50k reads/day, 20k writes/day, and 2M function invocations/month.",
+      "tradeoffs": "Requires billing card on file (protected by a $2/month budget alert).",
+      "upgradeSignals": [
+        "Changes to Firebase/GCP Always Free tier quotas or storage pricing"
+      ]
+    },
+    {
+      "id": "cryptography",
+      "category": "security",
+      "current": "256-bit CSPRNG share tokens (32 bytes base64url) + NIST SHA3-256 digest (@noble/hashes + node:crypto)",
+      "alternatives": ["SHA3-512", "BLAKE3"],
+      "rationale": "Immune to Shor's algorithm; Grover's quadratic speedup leaves >=128-bit post-quantum preimage security, and Keccak sponge resists length-extension attacks.",
+      "tradeoffs": "None for capability URLs; keep link lifetimes scoped and revocable.",
+      "upgradeSignals": [
+        "Updated NIST post-quantum guidance for symmetric hash / capability-token lengths"
+      ]
+    }
+  ]
+}
