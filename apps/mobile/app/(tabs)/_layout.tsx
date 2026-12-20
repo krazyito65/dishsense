@@ -1,3 +1,4 @@
+import { Ionicons } from "@expo/vector-icons";
 import { Tabs } from "expo-router";
 import { Pressable, StyleSheet, Text } from "react-native";
 import { useMobileSession } from "../../src/lib/mobileSessionContext";
@@ -45,14 +46,57 @@ export default function TabsLayout() {
         tabBarLabelStyle: { fontSize: 11, fontWeight: "600" },
       }}
     >
-      <Tabs.Screen name="index" options={{ title: "Today" }} />
-      <Tabs.Screen name="log" options={{ title: "Log Meal" }} />
-      <Tabs.Screen name="settings" options={{ title: "Settings" }} />
+      <Tabs.Screen
+        name="index"
+        options={{
+          title: "Today",
+          tabBarIcon: ({ focused, size }) => (
+            <Ionicons
+              name={focused ? "home" : "home-outline"}
+              size={size}
+              color={focused ? colors.teal : colors.textMuted}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="log"
+        options={{
+          title: "Log Meal",
+          tabBarIcon: ({ focused, size }) => (
+            <Ionicons
+              name={focused ? "add-circle" : "add-circle-outline"}
+              size={size}
+              color={focused ? colors.teal : colors.textMuted}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="settings"
+        options={{
+          title: "Settings",
+          tabBarIcon: ({ focused, size }) => (
+            <Ionicons
+              name={focused ? "settings" : "settings-outline"}
+              size={size}
+              color={focused ? colors.teal : colors.textMuted}
+            />
+          ),
+        }}
+      />
       <Tabs.Screen
         name="admin"
         options={{
           title: "Admin",
           href: isAdmin ? undefined : null,
+          tabBarIcon: ({ focused, size }) => (
+            <Ionicons
+              name={focused ? "shield-checkmark" : "shield-checkmark-outline"}
+              size={size}
+              color={focused ? colors.teal : colors.textMuted}
+            />
+          ),
         }}
       />
     </Tabs>
