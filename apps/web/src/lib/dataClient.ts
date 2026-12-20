@@ -1,0 +1,1254 @@
+import {
+  CURRENT_DISCLAIMER_VERSION,
+  emptyNutrientProfile,
+  generateShareToken,
+  getViewerTimeZone,
+  GOAL_PRESETS,
+  hashShareToken,
+  nowUtcIso,
+  shiftDayKey,
+  sumNutrientProfiles,
+  todayLocalDayKey,
+  type AccountDirectoryEntry,
+  type EnrollmentConfig,
+  type EnrollmentMode,
+  type FoodEntry,
+  type FoodItem,
+  type MealSlot,
+  type PreApprovedInvite,
+  type ShareLink,
+  type UserProfile,
+  type UserRole,
+  type WaterLog,
+  type WorkerStatus,
+} from "@dishsense/shared";
+import {
+  linkWithPopup,
+  onAuthStateChanged,
+  reauthenticateWithPopup,
+  signInWithPopup,
+  signOut,
+  unlink,
+  type User,
+} from "firebase/auth";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  orderBy,
+  query,
+  setDoc,
+  updateDoc,
+} from "firebase/firestore";
+import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
+import { getProviderDescriptor } from "../auth/AuthProviderRegistry.js";
+import { getApiBaseUrl, getFirebaseServices, isFirebaseConfigured } from "./firebase.js";
+import { compressMealImage } from "./imageCompression.js";
+
+export type DemoPreviewPersona = "admin" | "member" | "pending" | "disabled";
+
+export interface AppSnapshot {
+  mode: "demo" | "firebase";
+  user: UserProfile | null;
+  account: AccountDirectoryEntry | null;
+  enrollment: EnrollmentConfig;
+  authGateError?: string;
+  entries: FoodEntry[];
+  waterLogs: WaterLog[];
+  shareLinks: ShareLink[];
+  workerStatus: WorkerStatus;
+  demoPersona?: DemoPreviewPersona;
+}
+
+export interface AdminOverviewPayload {
+  enrollment: EnrollmentConfig;
+  accounts: AccountDirectoryEntry[];
+  invites: PreApprovedInvite[];
+  bannedCount: number;
+}
+
+export type ClientAdminAction =
+  | { action: "get_overview" }
+  | { action: "set_enrollment_mode"; enrollmentMode: EnrollmentMode }
+  | { action: "create_invite"; email: string; assignRole?: UserRole; note?: string }
+  | { action: "revoke_invite"; inviteId: string }
+  | { action: "set_role"; targetUid: string; role: UserRole }
+  | { action: "approve_account"; targetUid: string }
+  | { action: "disable_account"; targetUid: string; reason?: string }
+  | { action: "ban_account"; targetUid: string; reason?: string; wipeData?: boolean }
+  | { action: "unban_account"; targetUid: string }
+  | { action: "delete_account"; targetUid: string };
+
+export interface NewMealInput {
+  text: string;
+  restaurant?: string;
+  mealSlot: MealSlot;
+  barcodes: Array<{ code: string; servings: number }>;
+  photoFiles?: File[];
+  forceProcess?: boolean;
+}
+
+export interface SharedPortalPayload {
+  label: string;
+  includePhotos: boolean;
+  allowedDateFromUtc: string | null;
+  allowedDateToUtc: string | null;
+  generatedAtUtc: string;
+  profile: {
+    recordedTimezone: string;
+    pinnedMetrics: UserProfile["pinnedMetrics"];
+    goals: UserProfile["goals"];
+    unitPrefs: UserProfile["unitPrefs"];
+  };
+  entries: FoodEntry[];
+  waterLogs: WaterLog[];
+}
+
+const DEMO_STORAGE_KEY = "dishsense.demo.state.v2";
+
+interface DemoStore {
+  user: UserProfile;
+  enrollment: EnrollmentConfig;
+  accountDirectory: AccountDirectoryEntry[];
+  invites: PreApprovedInvite[];
+  bannedKeys: string[];
+  demoPersona: DemoPreviewPersona;
+  entries: FoodEntry[];
+  waterLogs: WaterLog[];
+  shareLinks: ShareLink[];
+  rawTokens: Record<string, string>;
+  workerStatus: WorkerStatus;
+}
+
+function makeSeedDemoStore(): DemoStore {
+  const tz = getViewerTimeZone();
+  const today = todayLocalDayKey(tz);
+  const yesterday = shiftDayKey(today, -1);
+  const lastWeek = shiftDayKey(today, -8);
+
+  const isoAt = (dayKey: string, hh: string, mm: string) => `${dayKey}T${hh}:${mm}:00.000Z`;
+  const preset = GOAL_PRESETS[0]!;
+
+  const orangeChickenItem: FoodItem = {
+    id: "item-oc",
+    name: "Orange Chicken",
+    restaurant: "Sample Express",
+    portionDescription: "1 entree (~160 g)",
+    source: "usda",
+    sourceRef: "demo-orange-chicken",
+    confidence: 0.91,
+    nutrients: {
+      calories: 490,
+      protein_g: 25,
+      carbs_g: 51,
+      fat_g: 21,
+      sodium_mg: 820,
+      fiber_g: 2,
+      sugar_g: 19,
+      net_carbs_g: 49,
+      saturated_fat_g: 4.5,
+      cholesterol_mg: 105,
+    },
+  };
+  const greensItem: FoodItem = {
+    id: "item-sg",
+    name: "Super Greens (Half Side)",
+    restaurant: "Sample Express",
+    portionDescription: "1/2 side",
+    source: "usda",
+    sourceRef: "demo-greens",
+    confidence: 0.88,
+    nutrients: {
+      calories: 65,
+      protein_g: 4.5,
+      carbs_g: 7,
+      fat_g: 1.5,
+      sodium_mg: 185,
+      fiber_g: 3,
+      sugar_g: 2,
+      net_carbs_g: 4,
+      saturated_fat_g: 0.2,
+      cholesterol_mg: 0,
+    },
+  };
+  const eggsItem: FoodItem = {
+    id: "item-eggs",
+    name: "Scrambled Eggs with Butter",
+    portionDescription: "2 large eggs",
+    source: "usda",
+    confidence: 0.94,
+    nutrients: {
+      calories: 210,
+      protein_g: 14,
+      carbs_g: 1.5,
+      fat_g: 16,
+      sodium_mg: 260,
+      fiber_g: 0,
+      sugar_g: 0.5,
+      net_carbs_g: 1.5,
+      saturated_fat_g: 6,
+      cholesterol_mg: 390,
+    },
+  };
+  const shakeItem: FoodItem = {
+    id: "item-shake",
+    name: "Ready-to-Drink Protein Shake",
+    portionDescription: "1 bottle (325 mL)",
+    source: "openfoodfacts",
+    sourceRef: "001234567890",
+    confidence: 0.99,
+    nutrients: {
+      calories: 160,
+      protein_g: 30,
+      carbs_g: 5,
+      fat_g: 3,
+      sodium_mg: 240,
+      fiber_g: 2,
+      sugar_g: 1,
+      net_carbs_g: 3,
+      saturated_fat_g: 1,
+      cholesterol_mg: 20,
+    },
+  };
+  const soupDraftItem: FoodItem = {
+    id: "item-soup",
+    name: "Soup (Preliminary Estimate)",
+    portionDescription: "1 bowl (~1.5 cups)",
+    source: "ollama_estimate",
+    confidence: 0.52,
+    nutrients: {
+      calories: 240,
+      protein_g: 10,
+      carbs_g: 22,
+      fat_g: 11,
+      sodium_mg: 890,
+      fiber_g: 2,
+      sugar_g: 3,
+      net_carbs_g: 20,
+      saturated_fat_g: 4,
+      cholesterol_mg: 25,
+    },
+  };
+
+  const demoToken = "demo-doctor-preview-token-0123456789abcdef";
+  const demoHash = hashShareToken(demoToken);
+
+  return {
+    user: {
+      uid: "demo-user",
+      createdAtUtc: isoAt(lastWeek, "14", "00"),
+      recordedTimezone: tz,
+      displayName: "Demo Owner",
+      pinnedMetrics: [...preset.pinnedMetrics],
+      goals: { ...preset.goals },
+      unitPrefs: { waterUnit: "fl_oz", sodiumDisplay: "sodium_mg" },
+      waterQuickAmountsOz: [8, 16, 24],
+      linkedProviders: ["google.com"],
+    },
+    enrollment: {
+      enrollmentMode: "invite_only",
+      bootstrappedByUid: "demo-user",
+      bootstrappedAtUtc: isoAt(lastWeek, "14", "00"),
+      updatedAtUtc: isoAt(lastWeek, "14", "00"),
+      updatedByUid: "demo-user",
+    },
+    accountDirectory: [
+      {
+        uid: "demo-user",
+        email: "owner@example.invalid",
+        displayName: "Demo Owner (You)",
+        providers: ["google.com"],
+        role: "admin",
+        accountStatus: "approved",
+        createdAtUtc: isoAt(lastWeek, "14", "00"),
+        updatedAtUtc: isoAt(today, "12", "00"),
+        approvedAtUtc: isoAt(lastWeek, "14", "00"),
+        approvedByUid: "demo-user",
+      },
+      {
+        uid: "demo-pending-1",
+        email: "alex.rivera@example.invalid",
+        displayName: "Alex Rivera",
+        providers: ["google.com"],
+        role: "member",
+        accountStatus: "pending_approval",
+        createdAtUtc: isoAt(today, "15", "20"),
+        updatedAtUtc: isoAt(today, "15", "20"),
+      },
+      {
+        uid: "demo-member-2",
+        email: "sam.taylor@example.invalid",
+        displayName: "Sam Taylor",
+        providers: ["google.com", "github.com"],
+        role: "member",
+        accountStatus: "approved",
+        createdAtUtc: isoAt(yesterday, "10", "05"),
+        updatedAtUtc: isoAt(yesterday, "10", "15"),
+        approvedAtUtc: isoAt(yesterday, "10", "15"),
+        approvedByUid: "demo-user",
+      },
+    ],
+    invites: [],
+    bannedKeys: [],
+    demoPersona: "admin",
+    entries: [
+      {
+        id: "demo-e1",
+        loggedAtUtc: isoAt(today, "14", "15"),
+        createdAtUtc: isoAt(today, "14", "15"),
+        processedAtUtc: isoAt(today, "14", "17"),
+        mealSlot: "breakfast",
+        status: "completed",
+        forceProcess: false,
+        rawInput: {
+          text: "Two scrambled eggs and a protein shake",
+          barcodes: [{ code: "001234567890", servings: 1 }],
+          photoPaths: [],
+        },
+        clarifications: [],
+        items: [eggsItem, shakeItem],
+        totals: sumNutrientProfiles([eggsItem.nutrients, shakeItem.nutrients]),
+        userEdited: false,
+      },
+      {
+        id: "demo-e2",
+        loggedAtUtc: isoAt(today, "18", "30"),
+        createdAtUtc: isoAt(today, "18", "30"),
+        processedAtUtc: isoAt(today, "18", "35"),
+        mealSlot: "lunch",
+        status: "completed",
+        forceProcess: false,
+        rawInput: {
+          text: "Orange chicken with half super greens",
+          restaurant: "Sample Express",
+          barcodes: [],
+          photoPaths: [],
+        },
+        clarifications: [],
+        items: [orangeChickenItem, greensItem],
+        totals: sumNutrientProfiles([orangeChickenItem.nutrients, greensItem.nutrients]),
+        notes: "Preserved Orange Chicken as one whole prepared dish (not split into orange + chicken).",
+        userEdited: false,
+      },
+      {
+        id: "demo-e3",
+        loggedAtUtc: isoAt(today, "22", "10"),
+        createdAtUtc: isoAt(today, "22", "10"),
+        mealSlot: "dinner",
+        status: "needs_clarification",
+        forceProcess: false,
+        rawInput: { text: "Had a bowl of soup and crackers", barcodes: [], photoPaths: [] },
+        clarifications: [
+          {
+            id: "q1",
+            question: "Which type of soup was it? Sodium & carbs vary substantially.",
+            options: ["Chicken noodle (canned)", "Tomato basil", "Broccoli cheddar", "Homemade broth"],
+          },
+        ],
+        items: [soupDraftItem],
+        totals: soupDraftItem.nutrients,
+        userEdited: false,
+      },
+      {
+        id: "demo-e4",
+        loggedAtUtc: isoAt(yesterday, "19", "00"),
+        createdAtUtc: isoAt(yesterday, "19", "00"),
+        processedAtUtc: isoAt(yesterday, "19", "02"),
+        mealSlot: "lunch",
+        status: "completed",
+        forceProcess: false,
+        rawInput: { text: "Orange chicken and shake", barcodes: [], photoPaths: [] },
+        clarifications: [],
+        items: [orangeChickenItem, shakeItem, shakeItem],
+        totals: sumNutrientProfiles([orangeChickenItem.nutrients, shakeItem.nutrients, shakeItem.nutrients]),
+        userEdited: false,
+      },
+      {
+        id: "demo-e5",
+        loggedAtUtc: isoAt(lastWeek, "18", "00"),
+        createdAtUtc: isoAt(lastWeek, "18", "00"),
+        processedAtUtc: isoAt(lastWeek, "18", "02"),
+        mealSlot: "dinner",
+        status: "completed",
+        forceProcess: false,
+        rawInput: { text: "Orange chicken double serving", barcodes: [], photoPaths: [] },
+        clarifications: [],
+        items: [orangeChickenItem, orangeChickenItem],
+        totals: sumNutrientProfiles([orangeChickenItem.nutrients, orangeChickenItem.nutrients]),
+        userEdited: false,
+      },
+    ],
+    waterLogs: [
+      { id: "w1", loggedAtUtc: isoAt(today, "14", "00"), amountMl: 473.2, source: "quick_add", note: "Morning bottle" },
+      { id: "w2", loggedAtUtc: isoAt(today, "17", "20"), amountMl: 709.8, source: "quick_add", note: "Midday tumbler" },
+      { id: "w3", loggedAtUtc: isoAt(yesterday, "16", "00"), amountMl: 1892.7, source: "quick_add" },
+      { id: "w4", loggedAtUtc: isoAt(lastWeek, "15", "00"), amountMl: 1419.5, source: "quick_add" },
+    ],
+    shareLinks: [
+      {
+        id: "demo-share-1",
+        label: "Sample Doctor Visit Preview",
+        tokenHash: demoHash,
+        shareUrl: `/share/${demoToken}`,
+        includePhotos: true,
+        createdAtUtc: isoAt(yesterday, "12", "00"),
+        lastAccessedAtUtc: isoAt(today, "12", "30"),
+        accessCount: 2,
+      },
+    ],
+    rawTokens: { [demoHash]: demoToken },
+    workerStatus: {
+      hostname: "demo-pc",
+      platform: "win32",
+      model: "gemma3:12b",
+      state: "paused_user_active",
+      reason: "Demo mode: waiting for PC idle or Process Now",
+      idleSeconds: 120,
+      lastHeartbeatAtUtc: nowUtcIso(),
+    },
+  };
+}
+
+let memoryDemoStore: DemoStore | null = null;
+
+export function loadDemoStore(): DemoStore {
+  if (typeof localStorage === "undefined") {
+    if (!memoryDemoStore) {
+      memoryDemoStore = makeSeedDemoStore();
+    }
+    return memoryDemoStore;
+  }
+  const raw = localStorage.getItem(DEMO_STORAGE_KEY);
+  if (!raw) {
+    const seeded = makeSeedDemoStore();
+    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(seeded));
+    return seeded;
+  }
+  try {
+    return JSON.parse(raw) as DemoStore;
+  } catch {
+    const seeded = makeSeedDemoStore();
+    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(seeded));
+    return seeded;
+  }
+}
+
+export function saveDemoStore(store: DemoStore): void {
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(store));
+  } else {
+    memoryDemoStore = store;
+  }
+}
+
+export function clearDemoStore(): void {
+  if (typeof localStorage !== "undefined") {
+    localStorage.removeItem(DEMO_STORAGE_KEY);
+  }
+  memoryDemoStore = null;
+}
+
+function isDemoStoreAdmin(store: DemoStore): boolean {
+  return (store.demoPersona ?? "admin") === "admin";
+}
+
+export function setDemoPreviewPersona(persona: DemoPreviewPersona): void {
+  const store = loadDemoStore();
+  store.demoPersona = persona;
+  saveDemoStore(store);
+}
+
+export function fetchDemoSharedPayload(
+  token: string,
+): { status: number; data?: SharedPortalPayload; error?: string } {
+  let tokenHash: string;
+  try {
+    tokenHash = hashShareToken(token);
+  } catch {
+    return { status: 400, error: "INVALID_TOKEN" };
+  }
+  const store = loadDemoStore();
+  const link = store.shareLinks.find((l) => l.tokenHash === tokenHash);
+  if (!link) return { status: 403, error: "TOKEN_NOT_FOUND_OR_REVOKED" };
+  if (link.revokedAtUtc) return { status: 403, error: "TOKEN_REVOKED" };
+  if (link.expiresAtUtc && link.expiresAtUtc <= nowUtcIso()) {
+    return { status: 403, error: "TOKEN_EXPIRED" };
+  }
+
+  link.lastAccessedAtUtc = nowUtcIso();
+  link.accessCount += 1;
+  saveDemoStore(store);
+
+  return {
+    status: 200,
+    data: {
+      label: link.label,
+      includePhotos: link.includePhotos,
+      allowedDateFromUtc: link.dateFromUtc ?? null,
+      allowedDateToUtc: link.dateToUtc ?? null,
+      generatedAtUtc: nowUtcIso(),
+      profile: {
+        recordedTimezone: store.user.recordedTimezone,
+        pinnedMetrics: store.user.pinnedMetrics,
+        goals: store.user.goals,
+        unitPrefs: store.user.unitPrefs,
+      },
+      entries: store.entries.filter((e) => e.status === "completed"),
+      waterLogs: store.waterLogs,
+    },
+  };
+}
+
+export async function fetchSharedLogData(token: string): Promise<SharedPortalPayload> {
+  if (!isFirebaseConfigured()) {
+    const res = fetchDemoSharedPayload(token);
+    if (res.status !== 200 || !res.data) {
+      throw new Error(res.error ?? "Share link is unavailable or revoked.");
+    }
+    return res.data;
+  }
+  const resp = await fetch(`${getApiBaseUrl()}/api/share/${encodeURIComponent(token)}`);
+  if (!resp.ok) {
+    const err = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error ?? `Unable to load shared log (${resp.status}).`);
+  }
+  return (await resp.json()) as SharedPortalPayload;
+}
+
+function defaultProfileForUser(user: User): UserProfile {
+  const preset = GOAL_PRESETS[0]!;
+  return {
+    uid: user.uid,
+    createdAtUtc: nowUtcIso(),
+    recordedTimezone: getViewerTimeZone(),
+    displayName: user.displayName ?? undefined,
+    pinnedMetrics: [...preset.pinnedMetrics],
+    goals: { ...preset.goals },
+    unitPrefs: { waterUnit: "fl_oz", sodiumDisplay: "sodium_mg" },
+    waterQuickAmountsOz: [8, 16, 24],
+    linkedProviders: user.providerData.map((p) => p.providerId),
+  };
+}
+
+function executeDemoAdminAction(req: ClientAdminAction): AdminOverviewPayload {
+  const store = loadDemoStore();
+  const nowUtc = nowUtcIso();
+  const activeAdmins = () =>
+    store.accountDirectory.filter((a) => a.role === "admin" && a.accountStatus === "approved").length;
+
+  if (req.action === "set_enrollment_mode") {
+    store.enrollment = {
+      ...store.enrollment,
+      enrollmentMode: req.enrollmentMode,
+      updatedAtUtc: nowUtc,
+      updatedByUid: "demo-user",
+    };
+  } else if (req.action === "create_invite") {
+    const emailNormalized = req.email.trim().toLowerCase();
+    if (!emailNormalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNormalized)) {
+      throw new Error("Enter a valid email address.");
+    }
+    store.invites.unshift({
+      id: crypto.randomUUID(),
+      emailNormalized,
+      assignRole: req.assignRole === "admin" ? "admin" : "member",
+      note: req.note?.trim() || undefined,
+      createdByUid: "demo-user",
+      createdAtUtc: nowUtc,
+    });
+  } else if (req.action === "revoke_invite") {
+    store.invites = store.invites.filter((i) => i.id !== req.inviteId);
+  } else if (req.action !== "get_overview") {
+    const idx = store.accountDirectory.findIndex((a) => a.uid === req.targetUid);
+    if (idx === -1) throw new Error("Account not found.");
+    const target = store.accountDirectory[idx]!;
+    const isLastAdmin =
+      target.role === "admin" && target.accountStatus === "approved" && activeAdmins() <= 1;
+
+    if (req.action === "set_role") {
+      if (req.role === "member" && isLastAdmin) throw new Error("LAST_ADMIN_PROTECTED");
+      store.accountDirectory[idx] = { ...target, role: req.role, updatedAtUtc: nowUtc };
+    } else if (req.action === "approve_account") {
+      store.accountDirectory[idx] = {
+        ...target,
+        accountStatus: "approved",
+        statusReason: undefined,
+        approvedAtUtc: nowUtc,
+        approvedByUid: "demo-user",
+        updatedAtUtc: nowUtc,
+      };
+    } else if (req.action === "disable_account") {
+      if (isLastAdmin) throw new Error("LAST_ADMIN_PROTECTED");
+      store.accountDirectory[idx] = {
+        ...target,
+        accountStatus: "disabled",
+        statusReason: req.reason,
+        updatedAtUtc: nowUtc,
+      };
+    } else if (req.action === "ban_account") {
+      if (isLastAdmin) throw new Error("LAST_ADMIN_PROTECTED");
+      if (!store.bannedKeys.includes(target.uid)) store.bannedKeys.push(target.uid);
+      store.accountDirectory[idx] = {
+        ...target,
+        accountStatus: "banned",
+        statusReason: req.reason,
+        updatedAtUtc: nowUtc,
+      };
+    } else if (req.action === "unban_account") {
+      store.bannedKeys = store.bannedKeys.filter((k) => k !== target.uid);
+      store.accountDirectory[idx] = {
+        ...target,
+        accountStatus: "disabled",
+        statusReason: undefined,
+        updatedAtUtc: nowUtc,
+      };
+    } else if (req.action === "delete_account") {
+      if (isLastAdmin && store.accountDirectory.length > 1) throw new Error("LAST_ADMIN_PROTECTED");
+      store.accountDirectory.splice(idx, 1);
+    }
+  }
+
+  saveDemoStore(store);
+  // Zero-knowledge guarantee: returns ONLY governance metadata, never meals/water/photos/goals.
+  return {
+    enrollment: store.enrollment,
+    accounts: [...store.accountDirectory],
+    invites: [...store.invites],
+    bannedCount: store.bannedKeys.length,
+  };
+}
+
+export async function invokeAdminAction(req: ClientAdminAction): Promise<AdminOverviewPayload> {
+  if (!isFirebaseConfigured()) {
+    return executeDemoAdminAction(req);
+  }
+  const { auth } = getFirebaseServices();
+  const user = auth.currentUser;
+  if (!user) throw new Error("Not signed in.");
+  const idToken = await user.getIdToken();
+  const resp = await fetch(`${getApiBaseUrl()}/api/admin/action`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(req),
+  });
+  if (!resp.ok) {
+    const err = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error ?? `Admin action failed (${resp.status}).`);
+  }
+  const body = (await resp.json()) as Partial<AdminOverviewPayload>;
+  if (req.action !== "get_overview" && !body.accounts) {
+    return invokeAdminAction({ action: "get_overview" });
+  }
+  return body as AdminOverviewPayload;
+}
+
+export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    const ownerDir = store.accountDirectory.find((a) => a.uid === "demo-user") ?? {
+      uid: "demo-user",
+      role: "admin" as const,
+      accountStatus: "approved" as const,
+      providers: ["google.com"],
+      createdAtUtc: store.user.createdAtUtc,
+      updatedAtUtc: nowUtcIso(),
+    };
+    const simulatedAccount: AccountDirectoryEntry =
+      store.demoPersona === "member"
+        ? { ...ownerDir, role: "member", accountStatus: "approved" }
+        : store.demoPersona === "pending"
+          ? { ...ownerDir, role: "member", accountStatus: "pending_approval" }
+          : store.demoPersona === "disabled"
+            ? {
+                ...ownerDir,
+                role: "member",
+                accountStatus: "disabled",
+                statusReason: "Demo preview of disabled account gate",
+              }
+            : ownerDir;
+
+    return {
+      mode: "demo",
+      user: store.user,
+      account: simulatedAccount,
+      enrollment: store.enrollment,
+      entries: simulatedAccount.accountStatus === "approved" ? store.entries : [],
+      waterLogs: simulatedAccount.accountStatus === "approved" ? store.waterLogs : [],
+      shareLinks: simulatedAccount.accountStatus === "approved" ? store.shareLinks : [],
+      workerStatus: store.workerStatus,
+      demoPersona: store.demoPersona,
+    };
+  }
+
+  const { auth, db } = getFirebaseServices();
+  const current = auth.currentUser;
+  const fallbackEnrollment: EnrollmentConfig = {
+    enrollmentMode: "invite_only",
+    updatedAtUtc: nowUtcIso(),
+  };
+
+  if (!current) {
+    return {
+      mode: "firebase",
+      user: null,
+      account: null,
+      enrollment: fallbackEnrollment,
+      entries: [],
+      waterLogs: [],
+      shareLinks: [],
+      workerStatus: {
+        hostname: "local-worker",
+        platform: "unknown",
+        model: "gemma3:12b",
+        state: "offline",
+        lastHeartbeatAtUtc: nowUtcIso(),
+      },
+    };
+  }
+
+  // Always run atomic first-user bootstrap / enrollment gate check first
+  const idToken = await current.getIdToken(true);
+  const unavailableSnapshot: AppSnapshot = {
+    mode: "firebase",
+    user: null,
+    account: null,
+    enrollment: fallbackEnrollment,
+    authGateError: "BACKEND_UNAVAILABLE",
+    entries: [],
+    waterLogs: [],
+    shareLinks: [],
+    workerStatus: {
+      hostname: "local-worker",
+      platform: "unknown",
+      model: "gemma3:12b",
+      state: "offline",
+      lastHeartbeatAtUtc: nowUtcIso(),
+    },
+  };
+
+  let bootResp: Response;
+  try {
+    bootResp = await fetch(`${getApiBaseUrl()}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+  } catch {
+    return unavailableSnapshot;
+  }
+
+  if (!bootResp.ok) {
+    const err = (await bootResp.json().catch(() => ({}))) as { error?: string };
+    const code = err.error;
+    const isUnavailableStatus =
+      bootResp.status === 404 ||
+      bootResp.status === 502 ||
+      bootResp.status === 503 ||
+      bootResp.status === 504;
+    if (
+      code !== "ACCOUNT_BANNED" &&
+      code !== "ACCOUNT_DISABLED" &&
+      (isUnavailableStatus || !code)
+    ) {
+      return unavailableSnapshot;
+    }
+    const finalCode = code ?? "ACCESS_BLOCKED";
+    const blockedStatus = finalCode === "ACCOUNT_BANNED" ? "banned" : "disabled";
+    return {
+      mode: "firebase",
+      user: null,
+      account: {
+        uid: current.uid,
+        email: current.email ?? undefined,
+        displayName: current.displayName ?? undefined,
+        providers: current.providerData.map((p) => p.providerId),
+        role: "member",
+        accountStatus: blockedStatus,
+        createdAtUtc: nowUtcIso(),
+        updatedAtUtc: nowUtcIso(),
+      },
+      enrollment: fallbackEnrollment,
+      authGateError: finalCode,
+      entries: [],
+      waterLogs: [],
+      shareLinks: [],
+      workerStatus: {
+        hostname: "local-worker",
+        platform: "unknown",
+        model: "gemma3:12b",
+        state: "offline",
+        lastHeartbeatAtUtc: nowUtcIso(),
+      },
+    };
+  }
+
+  const bootBody = (await bootResp.json()) as {
+    account: AccountDirectoryEntry;
+    enrollment: EnrollmentConfig;
+  };
+  if (bootBody.account.accountStatus !== "approved") {
+    return {
+      mode: "firebase",
+      user: null,
+      account: bootBody.account,
+      enrollment: bootBody.enrollment,
+      entries: [],
+      waterLogs: [],
+      shareLinks: [],
+      workerStatus: {
+        hostname: "local-worker",
+        platform: "unknown",
+        model: "gemma3:12b",
+        state: "offline",
+        lastHeartbeatAtUtc: nowUtcIso(),
+      },
+    };
+  }
+
+  // Refresh ID token so custom claims set during bootstrap take effect for rules immediately
+  await current.getIdToken(true);
+
+  const userRef = doc(db, "users", current.uid);
+  const userSnap = await getDoc(userRef);
+  let profile: UserProfile;
+  if (!userSnap.exists()) {
+    profile = defaultProfileForUser(current);
+    await setDoc(userRef, profile);
+  } else {
+    profile = {
+      ...(userSnap.data() as UserProfile),
+      uid: current.uid,
+      linkedProviders: current.providerData.map((p) => p.providerId),
+    };
+  }
+
+  const [entriesSnap, waterSnap, sharesSnap, workerSnap] = await Promise.all([
+    getDocs(query(collection(db, "users", current.uid, "entries"), orderBy("loggedAtUtc", "desc"))),
+    getDocs(query(collection(db, "users", current.uid, "waterLogs"), orderBy("loggedAtUtc", "desc"))),
+    getDocs(query(collection(db, "users", current.uid, "shareLinks"), orderBy("createdAtUtc", "desc"))),
+    getDoc(doc(db, "users", current.uid, "system", "worker")),
+  ]);
+
+  const entries = entriesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FoodEntry, "id">) }));
+  const waterLogs = waterSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WaterLog, "id">) }));
+  const shareLinks = sharesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ShareLink, "id">) }));
+  const workerStatus: WorkerStatus = workerSnap.exists()
+    ? (workerSnap.data() as WorkerStatus)
+    : {
+        hostname: "local-worker",
+        platform: "unknown",
+        model: "gemma3:12b",
+        state: "offline",
+        reason: "No worker heartbeat yet",
+        lastHeartbeatAtUtc: nowUtcIso(),
+      };
+
+  return {
+    mode: "firebase",
+    user: profile,
+    account: bootBody.account,
+    enrollment: bootBody.enrollment,
+    entries,
+    waterLogs,
+    shareLinks,
+    workerStatus,
+  };
+}
+
+export function subscribeAuth(cb: () => void): () => void {
+  if (!isFirebaseConfigured()) {
+    return () => {};
+  }
+  const { auth } = getFirebaseServices();
+  return onAuthStateChanged(auth, () => cb());
+}
+
+export async function signInWithOAuth(providerId: string): Promise<void> {
+  if (!isFirebaseConfigured()) return;
+  const descriptor = getProviderDescriptor(providerId);
+  if (!descriptor) throw new Error(`Unsupported provider: ${providerId}`);
+  const { auth } = getFirebaseServices();
+  await signInWithPopup(auth, descriptor.createProvider());
+}
+
+export async function linkSecondaryOAuth(providerId: string): Promise<void> {
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    if (!store.user.linkedProviders.includes(providerId)) {
+      store.user.linkedProviders.push(providerId);
+      saveDemoStore(store);
+    }
+    return;
+  }
+  const descriptor = getProviderDescriptor(providerId);
+  if (!descriptor) throw new Error(`Unsupported provider: ${providerId}`);
+  const { auth } = getFirebaseServices();
+  if (!auth.currentUser) throw new Error("Not signed in");
+  await linkWithPopup(auth.currentUser, descriptor.createProvider());
+}
+
+export async function unlinkOAuth(providerId: string): Promise<void> {
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    if (store.user.linkedProviders.length > 1) {
+      store.user.linkedProviders = store.user.linkedProviders.filter((id) => id !== providerId);
+      saveDemoStore(store);
+    }
+    return;
+  }
+  const { auth } = getFirebaseServices();
+  if (!auth.currentUser) throw new Error("Not signed in");
+  await unlink(auth.currentUser, providerId);
+}
+
+export async function signOutAccount(): Promise<void> {
+  if (!isFirebaseConfigured()) return;
+  const { auth } = getFirebaseServices();
+  await signOut(auth);
+}
+
+export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
+  const id = crypto.randomUUID();
+  const now = nowUtcIso();
+
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    const entry: FoodEntry = {
+      id,
+      loggedAtUtc: now,
+      createdAtUtc: now,
+      mealSlot: input.mealSlot,
+      status: "queued",
+      forceProcess: Boolean(input.forceProcess) && isDemoStoreAdmin(store),
+      rawInput: {
+        text: input.text,
+        restaurant: input.restaurant || undefined,
+        barcodes: input.barcodes,
+        photoPaths: [],
+      },
+      clarifications: [],
+      items: [],
+      totals: emptyNutrientProfile(),
+      userEdited: false,
+    };
+    store.entries.unshift(entry);
+    saveDemoStore(store);
+    return entry;
+  }
+
+  const { auth, db, storage } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+
+  const photoPaths: string[] = [];
+  const photoUrls: string[] = [];
+  for (const [idx, file] of (input.photoFiles ?? []).entries()) {
+    const compressed = await compressMealImage(file);
+    const storagePath = `users/${uid}/entries/${id}/photo_${idx}.jpg`;
+    const blobRef = ref(storage, storagePath);
+    await uploadBytes(blobRef, compressed, { contentType: "image/jpeg" });
+    photoPaths.push(storagePath);
+    photoUrls.push(await getDownloadURL(blobRef));
+  }
+
+  const entry: FoodEntry = {
+    id,
+    loggedAtUtc: now,
+    createdAtUtc: now,
+    mealSlot: input.mealSlot,
+    status: "queued",
+    forceProcess: Boolean(input.forceProcess),
+    rawInput: {
+      text: input.text,
+      restaurant: input.restaurant || undefined,
+      barcodes: input.barcodes,
+      photoPaths,
+    },
+    clarifications: [],
+    items: [],
+    totals: emptyNutrientProfile(),
+    userEdited: false,
+    photoUrls,
+  };
+  await setDoc(doc(db, "users", uid, "entries", id), entry);
+  return entry;
+}
+
+export async function addWaterLog(amountMl: number, note?: string): Promise<void> {
+  const id = crypto.randomUUID();
+  const log: WaterLog = { id, loggedAtUtc: nowUtcIso(), amountMl, source: "quick_add", note };
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    store.waterLogs.unshift(log);
+    saveDemoStore(store);
+    return;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await setDoc(doc(db, "users", uid, "waterLogs", id), log);
+}
+
+export async function triggerProcessNow(entryId: string): Promise<void> {
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    if (!isDemoStoreAdmin(store)) {
+      throw new Error("ADMIN_REQUIRED");
+    }
+    const target = store.entries.find((e) => e.id === entryId);
+    if (target) {
+      target.forceProcess = true;
+      target.status = "completed";
+      target.processedAtUtc = nowUtcIso();
+      if (target.items.length === 0) {
+        const demoItem: FoodItem = {
+          id: crypto.randomUUID(),
+          name: target.rawInput.text || "Logged Meal",
+          restaurant: target.rawInput.restaurant,
+          portionDescription: "1 serving (demo estimate)",
+          source: "ollama_estimate",
+          confidence: 0.78,
+          nutrients: {
+            calories: 380,
+            protein_g: 28,
+            carbs_g: 32,
+            fat_g: 14,
+            sodium_mg: 620,
+            fiber_g: 3,
+            sugar_g: 5,
+            net_carbs_g: 29,
+            saturated_fat_g: 3.5,
+            cholesterol_mg: 70,
+          },
+        };
+        target.items = [demoItem];
+        target.totals = demoItem.nutrients;
+      }
+      store.workerStatus = {
+        ...store.workerStatus,
+        state: "idle_ready",
+        reason: "Demo batch finished; VRAM unloaded (0 MiB)",
+        lastHeartbeatAtUtc: nowUtcIso(),
+      };
+      saveDemoStore(store);
+    }
+    return;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await updateDoc(doc(db, "users", uid, "entries", entryId), {
+    status: "queued",
+    forceProcess: true,
+  });
+}
+
+export async function answerClarification(
+  entryId: string,
+  questionId: string,
+  answer: string,
+  options?: { forceProcess?: boolean },
+): Promise<void> {
+  const answeredAtUtc = nowUtcIso();
+  const forceProcess = Boolean(options?.forceProcess);
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    const entry = store.entries.find((e) => e.id === entryId);
+    if (entry) {
+      entry.clarifications = entry.clarifications.map((q) =>
+        q.id === questionId ? { ...q, answer, answeredAtUtc } : q,
+      );
+      entry.status = "completed";
+      entry.processedAtUtc = answeredAtUtc;
+      entry.notes = `Updated with clarification: "${answer}"`;
+      saveDemoStore(store);
+    }
+    return;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  const refDoc = doc(db, "users", uid, "entries", entryId);
+  const snap = await getDoc(refDoc);
+  if (!snap.exists()) return;
+  const data = snap.data() as FoodEntry;
+  const updatedClarifications = (data.clarifications ?? []).map((q) =>
+    q.id === questionId ? { ...q, answer, answeredAtUtc } : q,
+  );
+  await updateDoc(refDoc, {
+    clarifications: updatedClarifications,
+    status: "queued",
+    forceProcess,
+  });
+}
+
+export async function updateEntryManualTotals(
+  entryId: string,
+  items: FoodItem[],
+): Promise<void> {
+  const totals = sumNutrientProfiles(items.map((i) => i.nutrients));
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    const entry = store.entries.find((e) => e.id === entryId);
+    if (entry) {
+      entry.items = items;
+      entry.totals = totals;
+      entry.userEdited = true;
+      entry.status = "completed";
+      saveDemoStore(store);
+    }
+    return;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await updateDoc(doc(db, "users", uid, "entries", entryId), {
+    items,
+    totals,
+    userEdited: true,
+    status: "completed",
+  });
+}
+
+export async function saveUserProfile(profile: UserProfile): Promise<void> {
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    store.user = profile;
+    saveDemoStore(store);
+    return;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await setDoc(doc(db, "users", uid), profile, { merge: true });
+}
+
+export async function acceptCurrentDisclaimer(): Promise<{
+  disclaimerAcceptedVersion: string;
+  disclaimerAcceptedAtUtc: string;
+}> {
+  const patch = {
+    disclaimerAcceptedVersion: CURRENT_DISCLAIMER_VERSION,
+    disclaimerAcceptedAtUtc: nowUtcIso(),
+  };
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    store.user = { ...store.user, ...patch };
+    saveDemoStore(store);
+    return patch;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await setDoc(doc(db, "users", uid), patch, { merge: true });
+  return patch;
+}
+
+export async function createShareLink(params: {
+  label: string;
+  includePhotos: boolean;
+  dateFromUtc?: string;
+  dateToUtc?: string;
+  expiresAtUtc?: string;
+}): Promise<{ link: ShareLink; rawUrl: string }> {
+  const { token, tokenHash } = generateShareToken();
+  const id = crypto.randomUUID();
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://dishsense.app";
+  const rawUrl = `${origin}/share/${token}`;
+  const link: ShareLink = {
+    id,
+    label: params.label.trim() || "Shared Log",
+    tokenHash,
+    shareUrl: rawUrl,
+    includePhotos: params.includePhotos,
+    dateFromUtc: params.dateFromUtc,
+    dateToUtc: params.dateToUtc,
+    expiresAtUtc: params.expiresAtUtc,
+    createdAtUtc: nowUtcIso(),
+    accessCount: 0,
+  };
+
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    store.shareLinks.unshift(link);
+    store.rawTokens[tokenHash] = token;
+    saveDemoStore(store);
+    return { link, rawUrl };
+  }
+
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await setDoc(doc(db, "users", uid, "shareLinks", id), link);
+  return { link, rawUrl };
+}
+
+export async function revokeShareLink(linkId: string): Promise<void> {
+  const revokedAtUtc = nowUtcIso();
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    const link = store.shareLinks.find((l) => l.id === linkId);
+    if (link) {
+      link.revokedAtUtc = revokedAtUtc;
+      saveDemoStore(store);
+    }
+    return;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await updateDoc(doc(db, "users", uid, "shareLinks", linkId), { revokedAtUtc });
+}
+
+export async function deleteShareLink(linkId: string): Promise<void> {
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    store.shareLinks = store.shareLinks.filter((l) => l.id !== linkId);
+    saveDemoStore(store);
+    return;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await deleteDoc(doc(db, "users", uid, "shareLinks", linkId));
+}
+
+export async function deleteAccountAndWipeData(confirmationText: string): Promise<void> {
+  if (confirmationText !== "DELETE") {
+    throw new Error('Please type "DELETE" exactly to confirm permanent account deletion.');
+  }
+  if (!isFirebaseConfigured()) {
+    clearDemoStore();
+    return;
+  }
+  const { auth } = getFirebaseServices();
+  const user = auth.currentUser;
+  if (!user) throw new Error("Not signed in.");
+
+  const primaryProviderId = user.providerData[0]?.providerId ?? "google.com";
+  const descriptor = getProviderDescriptor(primaryProviderId);
+  if (descriptor) {
+    await reauthenticateWithPopup(user, descriptor.createProvider());
+  }
+  const idToken = await user.getIdToken(true);
+  const resp = await fetch(`${getApiBaseUrl()}/api/account/delete`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ confirmationText }),
+  });
+  if (!resp.ok) {
+    const err = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error ?? `Account deletion failed (${resp.status}).`);
+  }
+  await signOut(auth);
+  if (typeof localStorage !== "undefined") {
+    localStorage.clear();
+  }
+}
