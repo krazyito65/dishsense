@@ -5,6 +5,7 @@ import {
   emptyNutrientProfile,
   feetInchesToCm,
   flOzToMl,
+  formatLocalDateTime,
   GOAL_PRESETS,
   lbToKg,
   METRIC_LABELS,
@@ -12,6 +13,7 @@ import {
   suggestTargetsMifflinStJeor,
   todayLocalDayKey,
   type ActivityLevel,
+  type AuditLogEvent,
   type BiologicalSex,
   type CustomFood,
   type GoalMode,
@@ -24,10 +26,12 @@ import {
   Calculator,
   ChevronDown,
   ChevronUp,
+  Download,
   Edit3,
   History,
   KeyRound,
   Plus,
+  ScrollText,
   ShieldAlert,
   SlidersHorizontal,
   Trash2,
@@ -44,11 +48,12 @@ import {
   unlinkOAuth,
 } from "../lib/dataClient.js";
 
-type SettingsSection = "goals" | "my_foods" | "accounts" | "danger";
+type SettingsSection = "goals" | "my_foods" | "activity_log" | "accounts" | "danger";
 
 interface SettingsPageProps {
   profile: UserProfile;
   customFoods: CustomFood[];
+  auditLogs: AuditLogEvent[];
   mode: "demo" | "firebase";
   onRefresh: () => Promise<void>;
 }
@@ -80,6 +85,7 @@ function emptyFoodDraft(): CustomFoodDraft {
 export function SettingsAndSharesPage({
   profile,
   customFoods,
+  auditLogs,
   mode,
   onRefresh,
 }: SettingsPageProps) {
@@ -108,6 +114,8 @@ export function SettingsAndSharesPage({
   const [editingFood, setEditingFood] = useState<CustomFoodDraft | null>(null);
   const [savingFood, setSavingFood] = useState(false);
   const [deletingFoodId, setDeletingFoodId] = useState<string | null>(null);
+  const [auditFilter, setAuditFilter] = useState<"all" | "ai" | "edits" | "meals">("all");
+  const [expandedAuditId, setExpandedAuditId] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -256,6 +264,7 @@ export function SettingsAndSharesPage({
           [
             { id: "goals", label: "Nutrition Goals", icon: SlidersHorizontal },
             { id: "my_foods", label: `My Foods (${customFoods.length})`, icon: Bookmark },
+            { id: "activity_log", label: "Activity Log", icon: ScrollText },
             { id: "accounts", label: "Sign-In Accounts", icon: KeyRound },
             { id: "danger", label: "Account & Data", icon: ShieldAlert },
           ] as const
@@ -986,6 +995,147 @@ export function SettingsAndSharesPage({
               ))}
             </div>
           )}
+        </section>
+      )}
+
+      {section === "activity_log" && (
+        <section className="soft-card space-y-4 rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
+                Activity Log (90-Day Rolling)
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-stone-400">
+                Owner-only history of meals, AI runs, and edits for debugging accuracy. Entries
+                expire automatically after 90 days.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={auditLogs.length === 0}
+              onClick={() => {
+                const blob = new Blob([JSON.stringify(auditLogs, null, 2)], {
+                  type: "application/json",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `dishsense-activity-log-${todayLocalDayKey(profile.recordedTimezone)}.json`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-40 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Download JSON
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "ai", label: "AI Runs" },
+                { id: "edits", label: "Edits" },
+                { id: "meals", label: "Meals" },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setAuditFilter(f.id)}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                  auditFilter === f.id
+                    ? "bg-teal-700 text-white"
+                    : "bg-stone-100 text-stone-600 hover:bg-stone-200 dark:bg-stone-800 dark:text-stone-300"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          {(() => {
+            const filtered = auditLogs.filter((ev) => {
+              if (auditFilter === "ai") {
+                return ev.eventType === "ai_processed" || ev.eventType === "ai_failed";
+              }
+              if (auditFilter === "edits") {
+                return (
+                  ev.eventType === "user_edited" ||
+                  ev.eventType === "clarification_answered" ||
+                  ev.eventType === "custom_food_saved"
+                );
+              }
+              if (auditFilter === "meals") {
+                return (
+                  ev.eventType === "meal_created" ||
+                  ev.eventType === "meal_deleted" ||
+                  ev.eventType === "reanalyze_requested"
+                );
+              }
+              return true;
+            });
+
+            if (filtered.length === 0) {
+              return (
+                <p className="rounded-2xl border border-dashed border-stone-200 px-4 py-8 text-center text-xs text-stone-500 dark:border-stone-800 dark:text-stone-400">
+                  No activity events match this filter yet.
+                </p>
+              );
+            }
+
+            return (
+              <div className="divide-y divide-stone-100 rounded-2xl border border-stone-200/80 dark:divide-stone-800 dark:border-stone-800">
+                {filtered.map((ev) => {
+                  const open = expandedAuditId === ev.id;
+                  return (
+                    <div key={ev.id} className="px-4 py-3 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedAuditId(open ? null : ev.id)}
+                        className="flex w-full items-start justify-between gap-3 text-left"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-700 dark:bg-stone-800 dark:text-stone-200">
+                              {ev.eventType}
+                            </span>
+                            <span className="text-[10px] text-stone-400">{ev.actor}</span>
+                            {ev.entryId && (
+                              <span className="font-mono text-[10px] text-stone-400">
+                                #{ev.entryId.slice(0, 8)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-medium text-stone-800 dark:text-stone-100">
+                            {ev.summary}
+                          </div>
+                          <div className="text-[11px] text-stone-400">
+                            {ev.createdAtUtc
+                              ? formatLocalDateTime(ev.createdAtUtc, profile.recordedTimezone)
+                              : ""}
+                          </div>
+                        </div>
+                        {open ? (
+                          <ChevronUp className="mt-1 h-4 w-4 shrink-0 text-stone-400" />
+                        ) : (
+                          <ChevronDown className="mt-1 h-4 w-4 shrink-0 text-stone-400" />
+                        )}
+                      </button>
+                      {open && (
+                        <pre className="mt-2.5 max-h-64 overflow-auto rounded-xl bg-stone-950 p-3 font-mono text-[10px] leading-relaxed text-stone-100">
+                          {JSON.stringify(ev.payload, null, 2)}
+                        </pre>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </section>
       )}
 

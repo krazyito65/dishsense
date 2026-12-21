@@ -246,6 +246,35 @@ export const GoalHistoryEntrySchema = z.object({
 });
 export type GoalHistoryEntry = z.infer<typeof GoalHistoryEntrySchema>;
 
+export const AUDIT_LOG_RETENTION_DAYS = 90;
+
+export const AuditEventTypeSchema = z.enum([
+  "meal_created",
+  "ai_processed",
+  "ai_failed",
+  "clarification_answered",
+  "user_edited",
+  "reanalyze_requested",
+  "meal_deleted",
+  "custom_food_saved",
+]);
+export type AuditEventType = z.infer<typeof AuditEventTypeSchema>;
+
+export const AuditActorSchema = z.enum(["user_web", "user_mobile", "worker"]);
+export type AuditActor = z.infer<typeof AuditActorSchema>;
+
+export const AuditLogEventSchema = z.object({
+  id: z.string().min(1),
+  entryId: z.string().min(1).optional(),
+  eventType: AuditEventTypeSchema,
+  actor: AuditActorSchema,
+  createdAtUtc: UtcIsoSchema,
+  expiresAtUtc: UtcIsoSchema,
+  summary: z.string().min(1).max(300),
+  payload: z.record(z.string(), z.unknown()).default({}),
+});
+export type AuditLogEvent = z.infer<typeof AuditLogEventSchema>;
+
 export const FoodEntrySchema = z.object({
   id: z.string().min(1),
   loggedAtUtc: UtcIsoSchema,

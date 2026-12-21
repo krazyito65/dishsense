@@ -1,4 +1,5 @@
 import {
+  computeAuditTimestamps,
   emptyNutrientProfile,
   getViewerTimeZone,
   GOAL_PRESETS,
@@ -7,6 +8,7 @@ import {
   stripUndefined,
   sumNutrientProfiles,
   todayLocalDayKey,
+  type AuditEventType,
   type FoodEntry,
   type UserProfile,
   type WaterLog,
@@ -154,6 +156,38 @@ export async function registerMobilePushToken(uid: string): Promise<void> {
   }
 }
 
+async function recordMobileAuditLog(params: {
+  eventType: AuditEventType;
+  entryId?: string;
+  summary: string;
+  payload?: Record<string, unknown>;
+}): Promise<void> {
+  if (!isMobileFirebaseConfigured()) return;
+  try {
+    const { auth, db } = getMobileFirebaseServices();
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    const id = Crypto.randomUUID();
+    const { createdAtUtc, expiresAtUtc, expiresAtDate } = computeAuditTimestamps();
+    await setDoc(
+      doc(db, "users", uid, "auditLogs", id),
+      stripUndefined({
+        id,
+        entryId: params.entryId,
+        eventType: params.eventType,
+        actor: "user_mobile",
+        createdAtUtc,
+        expiresAtUtc,
+        expiresAt: expiresAtDate,
+        summary: params.summary.slice(0, 290),
+        payload: params.payload ?? {},
+      }),
+    );
+  } catch {
+    // Audit logging is best-effort and must never interrupt user actions.
+  }
+}
+
 export async function submitMobileMealEntry(params: {
   text: string;
   restaurant?: string;
@@ -220,6 +254,19 @@ export async function submitMobileMealEntry(params: {
   });
 
   await setDoc(doc(db, "users", uid, "entries", id), entry);
+  await recordMobileAuditLog({
+    eventType: "meal_created",
+    entryId: id,
+    summary: `Logged ${params.mealSlot}${params.text.trim() ? `: ${params.text.trim().slice(0, 60)}` : " (media)"}`,
+    payload: {
+      mealSlot: params.mealSlot,
+      hasText: Boolean(params.text.trim()),
+      barcodeCount: params.barcodes.length,
+      photoCount: photoPaths.length,
+      hasAudio: Boolean(audioPath),
+      forceProcess: entry.forceProcess,
+    },
+  });
   return entry;
 }
 
@@ -248,6 +295,12 @@ export async function requeueMobileMealEntry(
     userEdited: false,
     errorMessage: deleteField(),
   });
+  await recordMobileAuditLog({
+    eventType: "reanalyze_requested",
+    entryId,
+    summary: `Re-analyze requested (force=${Boolean(forceProcess)})`,
+    payload: { forceProcess: Boolean(forceProcess) },
+  });
 }
 
 export async function deleteMobileMealEntry(entryId: string): Promise<void> {
@@ -257,10 +310,11 @@ export async function deleteMobileMealEntry(entryId: string): Promise<void> {
   if (!uid) throw new Error("Sign in required.");
   const refDoc = doc(db, "users", uid, "entries", entryId);
   let photoPaths: string[] = [];
+  let existing: FoodEntry | undefined;
   try {
     const snap = await getDoc(refDoc);
     if (snap.exists()) {
-      const existing = snap.data() as FoodEntry;
+      existing = snap.data() as FoodEntry;
       photoPaths = existing.rawInput?.photoPaths ?? [];
     }
   } catch {
@@ -275,6 +329,19 @@ export async function deleteMobileMealEntry(entryId: string): Promise<void> {
   if (photoPaths.length > 0) {
     await Promise.allSettled(photoPaths.map((p) => deleteObject(ref(storage, p))));
   }
+  await recordMobileAuditLog({
+    eventType: "meal_deleted",
+    entryId,
+    summary: `Deleted meal${existing ? ` (${existing.mealSlot}, ${Math.round(existing.totals.calories)} kcal)` : ""}`,
+    payload: existing
+      ? {
+          mealSlot: existing.mealSlot,
+          status: existing.status,
+          itemCount: existing.items.length,
+          totals: existing.totals,
+        }
+      : {},
+  });
 }
 
 export async function fetchMobileEntryById(entryId: string): Promise<FoodEntry | null> {
@@ -331,6 +398,13 @@ export async function submitMobileClarification(
     const uid = auth.currentUser?.uid;
     if (uid) {
       await updateDoc(doc(db, "users", uid, "entries", entry.id), stripUndefined(update));
+      const questionText = entry.clarifications.find((q) => q.id === questionId)?.question ?? "";
+      await recordMobileAuditLog({
+        eventType: "clarification_answered",
+        entryId: entry.id,
+        summary: `Answered clarification: "${answer.slice(0, 80)}"`,
+        payload: { questionId, question: questionText, answer, forceProcess },
+      });
     }
   }
 }

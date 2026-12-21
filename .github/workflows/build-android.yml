@@ -2,14 +2,8 @@ name: Build Android Release
 
 on:
   push:
-    branches:
-      - main
-    paths:
-      - "apps/mobile/**"
-      - "packages/shared/**"
-      - "package.json"
-      - "package-lock.json"
-      - ".github/workflows/build-android.yml"
+    tags:
+      - "v*"
   release:
     types:
       - published

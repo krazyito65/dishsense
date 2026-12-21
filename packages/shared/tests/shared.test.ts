@@ -3,14 +3,18 @@ import { describe, expect, it } from "vitest";
 import {
   AccountDirectoryEntrySchema,
   aggregateByLocalDay,
+  AUDIT_LOG_RETENTION_DAYS,
+  AuditLogEventSchema,
   buildDoctorReportModel,
   CLINICAL_REPORT_DISCLAIMER_TEXT,
   comparePeriods,
+  computeAuditTimestamps,
   computeNetCarbs,
   computePeriodInsights,
   countCalendarDaysInclusive,
   CURRENT_DISCLAIMER_VERSION,
   CustomFoodSchema,
+  diffMealEditForAudit,
   DISCLAIMER_SECTIONS,
   emptyNutrientProfile,
   EnrollmentConfigSchema,
@@ -567,5 +571,58 @@ describe("Custom Foods, Goal History, Target Calculator & Period Insights", () =
         items: [],
       }),
     ).toBe("Photo / Barcode Meal");
+  });
+
+  it("validates 90-day audit log events and builds compact meal edit diffs", () => {
+    expect(AUDIT_LOG_RETENTION_DAYS).toBe(90);
+    const ts = computeAuditTimestamps("2026-12-20T00:00:00.000Z");
+    expect(ts.createdAtUtc).toBe("2026-12-20T00:00:00.000Z");
+    expect(ts.expiresAtUtc).toBe("2027-03-20T00:00:00.000Z");
+    expect(ts.expiresAtDate.toISOString()).toBe(ts.expiresAtUtc);
+
+    const tacoHeader = {
+      id: "hdr",
+      name: "Taco Mex",
+      portionDescription: "1 order",
+      source: "ollama_estimate" as const,
+      confidence: 0.7,
+      nutrients: { ...emptyNutrientProfile(), calories: 480, protein_g: 25 },
+    };
+    const bistec = {
+      id: "bis",
+      name: "Bistec Tacos",
+      portionDescription: "2 tacos",
+      source: "ollama_estimate" as const,
+      confidence: 0.85,
+      nutrients: { ...emptyNutrientProfile(), calories: 360, protein_g: 30 },
+    };
+    const edit = diffMealEditForAudit(
+      {
+        mealSlot: "dinner",
+        rawInput: { text: "Receipt", barcodes: [], photoPaths: [] },
+        items: [tacoHeader, bistec],
+        totals: { ...emptyNutrientProfile(), calories: 840, protein_g: 55 },
+      },
+      {
+        mealSlot: "dinner",
+        items: [bistec],
+        totals: { ...emptyNutrientProfile(), calories: 360, protein_g: 30 },
+      },
+    );
+    expect(edit.summary).toContain("Removed Taco Mex");
+    expect(edit.summary).toContain("840 -> 360 kcal");
+    expect((edit.diff.removedItems as Array<{ name: string }>)[0]?.name).toBe("Taco Mex");
+
+    const parsed = AuditLogEventSchema.parse({
+      id: "evt-1",
+      entryId: "e-1",
+      eventType: "user_edited",
+      actor: "user_web",
+      createdAtUtc: ts.createdAtUtc,
+      expiresAtUtc: ts.expiresAtUtc,
+      summary: edit.summary,
+      payload: edit.diff,
+    });
+    expect(parsed.actor).toBe("user_web");
   });
 });

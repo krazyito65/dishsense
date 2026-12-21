@@ -613,6 +613,7 @@ export function App() {
             <SettingsAndSharesPage
               profile={profile}
               customFoods={snapshot.customFoods}
+              auditLogs={snapshot.auditLogs}
               mode={snapshot.mode}
               onRefresh={refresh}
             />

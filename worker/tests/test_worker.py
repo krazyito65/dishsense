@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1399,3 +1399,89 @@ def test_process_single_entry_never_leaks_receipt_pii_to_external_search(
     assert seen_prompt_kwargs["is_receipt"] is True
     assert seen_prompt_kwargs["restaurant"] == "Taqueria Sol"
     assert "beef taco" in local_queries
+
+
+def test_write_audit_log_and_process_entry_audit_capture(tmp_path: Path, monkeypatch: Any) -> None:
+    from dishsense_worker import daemon
+
+    saved_docs: dict[str, dict[str, Any]] = {}
+
+    class FakeRef:
+        def __init__(self, key: str) -> None:
+            self._key = key
+
+        def set(self, payload: dict[str, Any]) -> None:
+            saved_docs[self._key] = dict(payload)
+
+    class FakeAuditCol:
+        def document(self, doc_id: str) -> FakeRef:
+            return FakeRef(doc_id)
+
+    class FakeUserDoc:
+        def collection(self, name: str) -> FakeAuditCol:
+            assert name == "auditLogs"
+            return FakeAuditCol()
+
+    class FakeUsersCol:
+        def document(self, _uid: str) -> FakeUserDoc:
+            return FakeUserDoc()
+
+    class FakeDb:
+        def collection(self, name: str) -> FakeUsersCol:
+            assert name == "users"
+            return FakeUsersCol()
+
+    fixed_now = datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC)
+    daemon._write_audit_log(
+        FakeDb(),
+        "u1",
+        event_type="ai_processed",
+        entry_id="entry-42",
+        summary="AI completed: 1 item(s), 490 kcal",
+        payload={"model": "gemma3:12b"},
+        now_dt=fixed_now,
+    )
+    assert len(saved_docs) == 1
+    doc = next(iter(saved_docs.values()))
+    assert doc["eventType"] == "ai_processed"
+    assert doc["actor"] == "worker"
+    assert doc["createdAtUtc"] == "2026-12-20T12:00:00.000Z"
+    assert doc["expiresAtUtc"] == "2027-03-20T12:00:00.000Z"
+    assert doc["expiresAt"] == fixed_now + timedelta(days=90)
+
+    class FakeAnalyzer:
+        def analyze_meal(self, **_kwargs: Any) -> MealAnalysisResponse:
+            return MealAnalysisResponse(
+                items=[
+                    AnalyzedFoodItem(
+                        name="Orange Chicken",
+                        restaurant=None,
+                        portion_description="1 entree",
+                        source="ollama_estimate",
+                        source_ref=None,
+                        confidence=0.88,
+                        nutrients=_req_nutrients(calories=490, protein_g=25),
+                    )
+                ],
+                needs_clarification=False,
+                clarifications=[],
+                extracted_water_ml=None,
+                notes=None,
+            )
+
+    monkeypatch.setattr(daemon, "search_local_usda", lambda *_a, **_k: [])
+    monkeypatch.setattr(daemon, "search_branded_foods", lambda *_a, **_k: [])
+
+    audit_out: dict[str, Any] = {}
+    daemon.process_single_entry(
+        {"rawInput": {"text": "Orange chicken", "barcodes": [], "photoPaths": []}},
+        config=WorkerConfig(usda_local_db_path=str(tmp_path / "missing.db")),
+        analyzer=FakeAnalyzer(),  # type: ignore[arg-type]
+        cache=NutritionCache(tmp_path / "cache.sqlite"),
+        audit_out=audit_out,
+    )
+    assert audit_out["status"] == "completed"
+    assert audit_out["isReceipt"] is False
+    assert audit_out["usedVisualPrepass"] is False
+    assert audit_out["dishQueries"] == ["Orange chicken"]
+    assert audit_out["totals"]["calories"] == 490

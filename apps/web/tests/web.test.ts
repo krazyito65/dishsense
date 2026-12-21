@@ -367,4 +367,28 @@ describe("Web Helpers, Demo Sandbox & Admin Governance", () => {
       buildAuthDomainBridgeUrl("my-app.web.app", "", search),
     ).toBeNull();
   });
+
+  it("records meal_created, user_edited diffs, and meal_deleted in Demo Sandbox auditLogs", async () => {
+    clearDemoStore();
+    setDemoPreviewPersona("admin");
+
+    const created = await queueMealEntry({
+      text: "Taco receipt",
+      mealSlot: "dinner",
+      barcodes: [],
+    });
+    await triggerProcessNow(created.id);
+    await updateEntryManualTotals(created.id, []);
+    await deleteMealEntry(created.id);
+
+    const logs = loadDemoStore().auditLogs ?? [];
+    const createdEvt = logs.find((l) => l.entryId === created.id && l.eventType === "meal_created");
+    const editedEvt = logs.find((l) => l.entryId === created.id && l.eventType === "user_edited");
+    const deletedEvt = logs.find((l) => l.entryId === created.id && l.eventType === "meal_deleted");
+    expect(createdEvt).toBeDefined();
+    expect(editedEvt?.summary).toContain("Removed");
+    expect(deletedEvt).toBeDefined();
+    expect(editedEvt?.createdAtUtc.endsWith("Z")).toBe(true);
+    expect(editedEvt?.expiresAtUtc.endsWith("Z")).toBe(true);
+  });
 });

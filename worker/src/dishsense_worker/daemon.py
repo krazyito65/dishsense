@@ -10,6 +10,7 @@ import socket
 import tempfile
 import time
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from .transcriber import transcribe_audio_file
 from .usda_local import search_local_usda
 
 logger = logging.getLogger("dishsense_worker")
+AUDIT_LOG_RETENTION_DAYS = 90
 
 
 def build_entry_update_payload(
@@ -92,6 +94,7 @@ def process_single_entry(
     analyzer: OllamaDishAnalyzer,
     cache: NutritionCache,
     custom_foods: list[dict[str, Any]] | None = None,
+    audit_out: dict[str, Any] | None = None,
     download_blob_fn: Any = None,
     delete_blob_fn: Any = None,
 ) -> tuple[dict[str, Any], str | None]:
@@ -142,7 +145,9 @@ def process_single_entry(
                     dish_queries.append(tq)
 
         visual_observations: str | None = None
+        used_visual_prepass = False
         if local_photos and (not dish_queries or not prompt_description.strip()):
+            used_visual_prepass = True
             visual = analyzer.extract_visual_context(local_photos, keep_alive="30s")
             if visual is not None:
                 visual_observations = visual.visual_observations
@@ -249,7 +254,70 @@ def process_single_entry(
     )
     if audio_transcript:
         update["rawInput.audioTranscript"] = str(audio_transcript)
+    if audit_out is not None:
+        audit_out.update(
+            {
+                "model": config.ollama_model,
+                "isReceipt": parsed_text.is_receipt,
+                "usedVisualPrepass": used_visual_prepass,
+                "photoCount": len(photo_paths_remote),
+                "barcodeCount": len(barcode_codes),
+                "dishQueries": dish_queries,
+                "groundedSources": [
+                    {
+                        "source": c.source,
+                        "ref": c.source_ref,
+                        "name": c.name,
+                        "conflicts": list(c.conflicts),
+                    }
+                    for c in grounded
+                ],
+                "status": update["status"],
+                "items": update["items"],
+                "totals": update["totals"],
+                "extractedWaterMl": update.get("extractedWaterMl"),
+                "clarificationsCount": len(update.get("clarifications") or []),
+            }
+        )
     return update, (str(audio_transcript) if audio_transcript else None)
+
+
+def _write_audit_log(
+    db: Any,
+    uid: str,
+    *,
+    event_type: str,
+    entry_id: str | None,
+    summary: str,
+    payload: dict[str, Any],
+    now_dt: datetime | None = None,
+) -> None:
+    """Best-effort write to `users/{uid}/auditLogs` with a 90-day native UTC TTL timestamp."""
+    try:
+        base_dt = now_dt or datetime.now(UTC)
+        expires_dt = base_dt + timedelta(days=AUDIT_LOG_RETENTION_DAYS)
+        created_iso = base_dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{base_dt.microsecond // 1000:03d}Z"
+        expires_iso = (
+            expires_dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{expires_dt.microsecond // 1000:03d}Z"
+        )
+        event_id = str(uuid.uuid4())
+        doc_payload: dict[str, Any] = {
+            "id": event_id,
+            "eventType": event_type,
+            "actor": "worker",
+            "createdAtUtc": created_iso,
+            "expiresAtUtc": expires_iso,
+            "expiresAt": expires_dt,
+            "summary": summary[:290],
+            "payload": payload,
+        }
+        if entry_id:
+            doc_payload["entryId"] = entry_id
+        db.collection("users").document(uid).collection("auditLogs").document(event_id).set(
+            doc_payload
+        )
+    except Exception as exc:
+        logger.warning("Failed writing audit log for %s/%s: %s", uid, entry_id, exc)
 
 
 def _get_user_account_access(db: Any, uid: str) -> tuple[bool, bool]:
@@ -419,6 +487,8 @@ def run_batch(
                 continue
 
             snap.reference.update({"status": "processing"})
+            started_at = time.monotonic()
+            audit_payload: dict[str, Any] = {}
             try:
                 dl_fn = (
                     (lambda remote, local: bucket.blob(remote).download_to_filename(str(local)))
@@ -441,6 +511,7 @@ def run_batch(
                     analyzer=analyzer,
                     cache=cache,
                     custom_foods=custom_foods_cache[uid],
+                    audit_out=audit_payload,
                     download_blob_fn=dl_fn,
                     delete_blob_fn=del_fn,
                 )
@@ -462,8 +533,24 @@ def run_batch(
                     update.get("extractedWaterMl"),
                     field_filter_cls=firestore.FieldFilter,
                 )
+                duration_ms = int((time.monotonic() - started_at) * 1000)
+                audit_payload["durationMs"] = duration_ms
+                item_count = len(update.get("items") or [])
+                kcal = round(float((update.get("totals") or {}).get("calories", 0)))
+                _write_audit_log(
+                    db,
+                    uid,
+                    event_type="ai_processed",
+                    entry_id=snap.id,
+                    summary=(
+                        f"AI {update['status']}: {item_count} item(s), "
+                        f"{kcal} kcal ({duration_ms} ms)"
+                    ),
+                    payload=audit_payload,
+                )
                 processed += 1
             except Exception as exc:
+                duration_ms = int((time.monotonic() - started_at) * 1000)
                 logger.exception("Failed processing entry %s: %s", snap.id, exc)
                 snap.reference.update(
                     {
@@ -472,6 +559,14 @@ def run_batch(
                         "errorMessage": str(exc)[:500],
                         "processedAtUtc": utc_now_iso(),
                     }
+                )
+                _write_audit_log(
+                    db,
+                    uid,
+                    event_type="ai_failed",
+                    entry_id=snap.id,
+                    summary=f"AI failed: {str(exc)[:180]}",
+                    payload={**audit_payload, "durationMs": duration_ms, "error": str(exc)[:500]},
                 )
     finally:
         # Guarantee zero idle VRAM after every batch or interruption

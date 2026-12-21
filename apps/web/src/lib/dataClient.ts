@@ -1,5 +1,7 @@
 import {
+  computeAuditTimestamps,
   CURRENT_DISCLAIMER_VERSION,
+  diffMealEditForAudit,
   emptyNutrientProfile,
   generateShareToken,
   getViewerTimeZone,
@@ -12,6 +14,8 @@ import {
   todayLocalDayKey,
   upsertGoalHistory,
   type AccountDirectoryEntry,
+  type AuditEventType,
+  type AuditLogEvent,
   type CustomFood,
   type EnrollmentConfig,
   type EnrollmentMode,
@@ -42,6 +46,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   orderBy,
   query,
   setDoc,
@@ -64,6 +69,7 @@ export interface AppSnapshot {
   waterLogs: WaterLog[];
   shareLinks: ShareLink[];
   customFoods: CustomFood[];
+  auditLogs: AuditLogEvent[];
   workerStatus: WorkerStatus;
   demoPersona?: DemoPreviewPersona;
 }
@@ -134,6 +140,7 @@ interface DemoStore {
   waterLogs: WaterLog[];
   shareLinks: ShareLink[];
   customFoods?: CustomFood[];
+  auditLogs?: AuditLogEvent[];
   rawTokens: Record<string, string>;
   workerStatus: WorkerStatus;
 }
@@ -426,6 +433,23 @@ function makeSeedDemoStore(): DemoStore {
         note: "Exact label saved from bottle",
         createdAtUtc: isoAt(lastWeek, "14", "00"),
         updatedAtUtc: isoAt(lastWeek, "14", "00"),
+      },
+    ],
+    auditLogs: [
+      {
+        id: "demo-audit-1",
+        entryId: "demo-e2",
+        eventType: "ai_processed",
+        actor: "worker",
+        createdAtUtc: isoAt(today, "18", "35"),
+        expiresAtUtc: computeAuditTimestamps(isoAt(today, "18", "35")).expiresAtUtc,
+        summary: "AI completed: 2 item(s), 555 kcal (demo)",
+        payload: {
+          model: "gemma3:12b",
+          isReceipt: false,
+          dishQueries: ["orange chicken", "super greens"],
+          groundedSources: [{ source: "usda", ref: "demo-orange-chicken", name: "Orange Chicken", conflicts: [] }],
+        },
       },
     ],
     rawTokens: { [demoHash]: demoToken },
@@ -740,6 +764,8 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
       shareLinks: simulatedAccount.accountStatus === "approved" ? store.shareLinks : [],
       customFoods:
         simulatedAccount.accountStatus === "approved" ? (store.customFoods ?? []) : [],
+      auditLogs:
+        simulatedAccount.accountStatus === "approved" ? (store.auditLogs ?? []) : [],
       workerStatus: store.workerStatus,
       demoPersona: store.demoPersona,
     };
@@ -765,6 +791,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
       waterLogs: [],
       shareLinks: [],
       customFoods: [],
+      auditLogs: [],
       workerStatus: {
         hostname: "local-worker",
         platform: "unknown",
@@ -787,6 +814,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
     waterLogs: [],
     shareLinks: [],
     customFoods: [],
+    auditLogs: [],
     workerStatus: {
       hostname: "local-worker",
       platform: "unknown",
@@ -842,6 +870,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
       waterLogs: [],
       shareLinks: [],
       customFoods: [],
+      auditLogs: [],
       workerStatus: {
         hostname: "local-worker",
         platform: "unknown",
@@ -866,6 +895,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
       waterLogs: [],
       shareLinks: [],
       customFoods: [],
+      auditLogs: [],
       workerStatus: {
         hostname: "local-worker",
         platform: "unknown",
@@ -893,13 +923,21 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
     };
   }
 
-  const [entriesSnap, waterSnap, sharesSnap, customFoodsSnap, workerSnap] = await Promise.all([
-    getDocs(query(collection(db, "users", current.uid, "entries"), orderBy("loggedAtUtc", "desc"))),
-    getDocs(query(collection(db, "users", current.uid, "waterLogs"), orderBy("loggedAtUtc", "desc"))),
-    getDocs(query(collection(db, "users", current.uid, "shareLinks"), orderBy("createdAtUtc", "desc"))),
-    getDocs(collection(db, "users", current.uid, "customFoods")),
-    getDoc(doc(db, "users", current.uid, "system", "worker")),
-  ]);
+  const [entriesSnap, waterSnap, sharesSnap, customFoodsSnap, auditSnap, workerSnap] =
+    await Promise.all([
+      getDocs(query(collection(db, "users", current.uid, "entries"), orderBy("loggedAtUtc", "desc"))),
+      getDocs(query(collection(db, "users", current.uid, "waterLogs"), orderBy("loggedAtUtc", "desc"))),
+      getDocs(query(collection(db, "users", current.uid, "shareLinks"), orderBy("createdAtUtc", "desc"))),
+      getDocs(collection(db, "users", current.uid, "customFoods")),
+      getDocs(
+        query(
+          collection(db, "users", current.uid, "auditLogs"),
+          orderBy("createdAtUtc", "desc"),
+          limit(100),
+        ),
+      ),
+      getDoc(doc(db, "users", current.uid, "system", "worker")),
+    ]);
 
   const entries = entriesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FoodEntry, "id">) }));
   const waterLogs = waterSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WaterLog, "id">) }));
@@ -907,6 +945,19 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
   const customFoods = customFoodsSnap.docs
     .map((d) => ({ id: d.id, ...(d.data() as Omit<CustomFood, "id">) }))
     .sort((a, b) => a.name.localeCompare(b.name));
+  const auditLogs = auditSnap.docs.map((d) => {
+    const raw = d.data() as Record<string, unknown>;
+    return {
+      id: String(raw.id ?? d.id),
+      ...(typeof raw.entryId === "string" ? { entryId: raw.entryId } : {}),
+      eventType: raw.eventType as AuditEventType,
+      actor: raw.actor as AuditLogEvent["actor"],
+      createdAtUtc: String(raw.createdAtUtc ?? ""),
+      expiresAtUtc: String(raw.expiresAtUtc ?? ""),
+      summary: String(raw.summary ?? ""),
+      payload: (raw.payload as Record<string, unknown>) ?? {},
+    };
+  });
   const workerStatus: WorkerStatus = workerSnap.exists()
     ? (workerSnap.data() as WorkerStatus)
     : {
@@ -927,6 +978,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
     waterLogs,
     shareLinks,
     customFoods,
+    auditLogs,
     workerStatus,
   };
 }
@@ -996,6 +1048,45 @@ export async function signOutAccount(): Promise<void> {
   await signOut(auth);
 }
 
+async function recordAuditLog(params: {
+  eventType: AuditEventType;
+  entryId?: string;
+  summary: string;
+  payload?: Record<string, unknown>;
+}): Promise<void> {
+  try {
+    const id = crypto.randomUUID();
+    const { createdAtUtc, expiresAtUtc, expiresAtDate } = computeAuditTimestamps();
+    const event: AuditLogEvent = stripUndefined({
+      id,
+      entryId: params.entryId,
+      eventType: params.eventType,
+      actor: "user_web",
+      createdAtUtc,
+      expiresAtUtc,
+      summary: params.summary.slice(0, 290),
+      payload: params.payload ?? {},
+    });
+
+    if (!isFirebaseConfigured()) {
+      const store = loadDemoStore();
+      store.auditLogs = [event, ...(store.auditLogs ?? [])].slice(0, 250);
+      saveDemoStore(store);
+      return;
+    }
+
+    const { auth, db } = getFirebaseServices();
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    await setDoc(doc(db, "users", uid, "auditLogs", id), {
+      ...event,
+      expiresAt: expiresAtDate,
+    });
+  } catch {
+    // Audit logging is best-effort and must never block user actions.
+  }
+}
+
 export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
   const id = crypto.randomUUID();
   const now = nowUtcIso();
@@ -1022,6 +1113,18 @@ export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
     });
     store.entries.unshift(entry);
     saveDemoStore(store);
+    await recordAuditLog({
+      eventType: "meal_created",
+      entryId: id,
+      summary: `Logged ${input.mealSlot}${input.text ? `: ${input.text.slice(0, 60)}` : " (media)"}`,
+      payload: {
+        mealSlot: input.mealSlot,
+        hasText: Boolean(input.text.trim()),
+        barcodeCount: input.barcodes.length,
+        photoCount: 0,
+        forceProcess: entry.forceProcess,
+      },
+    });
     return entry;
   }
 
@@ -1060,6 +1163,18 @@ export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
     photoUrls,
   });
   await setDoc(doc(db, "users", uid, "entries", id), entry);
+  await recordAuditLog({
+    eventType: "meal_created",
+    entryId: id,
+    summary: `Logged ${input.mealSlot}${input.text ? `: ${input.text.slice(0, 60)}` : " (media)"}`,
+    payload: {
+      mealSlot: input.mealSlot,
+      hasText: Boolean(input.text.trim()),
+      barcodeCount: input.barcodes.length,
+      photoCount: photoPaths.length,
+      forceProcess: entry.forceProcess,
+    },
+  });
   return entry;
 }
 
@@ -1213,6 +1328,12 @@ export async function requeueMealEntry(
       });
     }
     saveDemoStore(store);
+    await recordAuditLog({
+      eventType: "reanalyze_requested",
+      entryId,
+      summary: `Re-analyze requested (force=${target.forceProcess})`,
+      payload: { forceProcess: target.forceProcess, meta: options?.meta ?? null },
+    });
     return;
   }
 
@@ -1241,6 +1362,12 @@ export async function requeueMealEntry(
     }
   }
   await updateDoc(refDoc, payload);
+  await recordAuditLog({
+    eventType: "reanalyze_requested",
+    entryId,
+    summary: `Re-analyze requested (force=${Boolean(options?.forceProcess)})`,
+    payload: { forceProcess: Boolean(options?.forceProcess), meta: options?.meta ?? null },
+  });
 }
 
 export async function answerClarification(
@@ -1254,7 +1381,9 @@ export async function answerClarification(
   if (!isFirebaseConfigured()) {
     const store = loadDemoStore();
     const entry = store.entries.find((e) => e.id === entryId);
+    let questionText = "";
     if (entry) {
+      questionText = entry.clarifications.find((q) => q.id === questionId)?.question ?? "";
       entry.clarifications = entry.clarifications.map((q) =>
         q.id === questionId ? { ...q, answer, answeredAtUtc } : q,
       );
@@ -1262,6 +1391,12 @@ export async function answerClarification(
       entry.processedAtUtc = answeredAtUtc;
       entry.notes = `Updated with clarification: "${answer}"`;
       saveDemoStore(store);
+      await recordAuditLog({
+        eventType: "clarification_answered",
+        entryId,
+        summary: `Answered clarification: "${answer.slice(0, 80)}"`,
+        payload: { questionId, question: questionText, answer, forceProcess },
+      });
     }
     return;
   }
@@ -1272,6 +1407,7 @@ export async function answerClarification(
   const snap = await getDoc(refDoc);
   if (!snap.exists()) return;
   const data = snap.data() as FoodEntry;
+  const questionText = (data.clarifications ?? []).find((q) => q.id === questionId)?.question ?? "";
   const updatedClarifications = (data.clarifications ?? []).map((q) =>
     q.id === questionId ? { ...q, answer, answeredAtUtc } : q,
   );
@@ -1283,6 +1419,12 @@ export async function answerClarification(
       forceProcess,
     }),
   );
+  await recordAuditLog({
+    eventType: "clarification_answered",
+    entryId,
+    summary: `Answered clarification: "${answer.slice(0, 80)}"`,
+    payload: { questionId, question: questionText, answer, forceProcess },
+  });
 }
 
 export async function updateQueuedMealEntry(
@@ -1295,6 +1437,13 @@ export async function updateQueuedMealEntry(
     const store = loadDemoStore();
     const entry = store.entries.find((e) => e.id === entryId);
     if (entry) {
+      const diffRes = diffMealEditForAudit(entry, {
+        mealSlot: patch.mealSlot,
+        text: cleanText,
+        restaurant: cleanRestaurant,
+        items: entry.items,
+        totals: entry.totals,
+      });
       entry.mealSlot = patch.mealSlot;
       entry.rawInput = stripUndefined({
         ...entry.rawInput,
@@ -1306,6 +1455,12 @@ export async function updateQueuedMealEntry(
         delete entry.errorMessage;
       }
       saveDemoStore(store);
+      await recordAuditLog({
+        eventType: "user_edited",
+        entryId,
+        summary: diffRes.summary,
+        payload: diffRes.diff,
+      });
     }
     return;
   }
@@ -1316,6 +1471,13 @@ export async function updateQueuedMealEntry(
   const snap = await getDoc(refDoc);
   if (!snap.exists()) return;
   const existing = snap.data() as FoodEntry;
+  const diffRes = diffMealEditForAudit(existing, {
+    mealSlot: patch.mealSlot,
+    text: cleanText,
+    restaurant: cleanRestaurant,
+    items: existing.items,
+    totals: existing.totals,
+  });
   const nextRawInput = stripUndefined({
     ...existing.rawInput,
     text: cleanText,
@@ -1330,6 +1492,12 @@ export async function updateQueuedMealEntry(
     payload.errorMessage = deleteField();
   }
   await updateDoc(refDoc, payload);
+  await recordAuditLog({
+    eventType: "user_edited",
+    entryId,
+    summary: diffRes.summary,
+    payload: diffRes.diff,
+  });
 }
 
 export async function updateEntryManualTotals(
@@ -1344,6 +1512,13 @@ export async function updateEntryManualTotals(
     const store = loadDemoStore();
     const entry = store.entries.find((e) => e.id === entryId);
     if (entry) {
+      const diffRes = diffMealEditForAudit(entry, {
+        mealSlot: meta?.mealSlot,
+        text: meta && "text" in meta ? cleanText : undefined,
+        restaurant: meta && "restaurant" in meta ? cleanRestaurant : undefined,
+        items,
+        totals,
+      });
       entry.items = items;
       entry.totals = totals;
       entry.userEdited = true;
@@ -1357,6 +1532,12 @@ export async function updateEntryManualTotals(
         });
       }
       saveDemoStore(store);
+      await recordAuditLog({
+        eventType: "user_edited",
+        entryId,
+        summary: diffRes.summary,
+        payload: diffRes.diff,
+      });
     }
     return;
   }
@@ -1364,6 +1545,8 @@ export async function updateEntryManualTotals(
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Sign in required.");
   const refDoc = doc(db, "users", uid, "entries", entryId);
+  const snap = await getDoc(refDoc);
+  const existing = snap.exists() ? (snap.data() as FoodEntry) : undefined;
   const updatePayload: Record<string, unknown> = stripUndefined({
     items,
     totals,
@@ -1371,28 +1554,46 @@ export async function updateEntryManualTotals(
     status: "completed",
     ...(meta?.mealSlot ? { mealSlot: meta.mealSlot } : {}),
   });
-  if (meta && ("text" in meta || "restaurant" in meta)) {
-    const snap = await getDoc(refDoc);
-    if (snap.exists()) {
-      const existing = snap.data() as FoodEntry;
-      updatePayload.rawInput = stripUndefined({
-        ...existing.rawInput,
-        ...(meta.text !== undefined ? { text: cleanText } : {}),
-        ...("restaurant" in meta ? { restaurant: cleanRestaurant } : {}),
-      });
-    }
+  if (existing && meta && ("text" in meta || "restaurant" in meta)) {
+    updatePayload.rawInput = stripUndefined({
+      ...existing.rawInput,
+      ...(meta.text !== undefined ? { text: cleanText } : {}),
+      ...("restaurant" in meta ? { restaurant: cleanRestaurant } : {}),
+    });
   }
   await updateDoc(refDoc, updatePayload);
+  if (existing) {
+    const diffRes = diffMealEditForAudit(existing, {
+      mealSlot: meta?.mealSlot,
+      text: meta && "text" in meta ? cleanText : undefined,
+      restaurant: meta && "restaurant" in meta ? cleanRestaurant : undefined,
+      items,
+      totals,
+    });
+    await recordAuditLog({
+      eventType: "user_edited",
+      entryId,
+      summary: diffRes.summary,
+      payload: diffRes.diff,
+    });
+  }
 }
 
 export async function deleteMealEntry(entryId: string): Promise<void> {
   if (!isFirebaseConfigured()) {
     const store = loadDemoStore();
+    const removed = store.entries.find((e) => e.id === entryId);
     store.entries = store.entries.filter((e) => e.id !== entryId);
     store.waterLogs = store.waterLogs.filter(
       (w) => !(w.entryId === entryId && w.source === "ai_extracted"),
     );
     saveDemoStore(store);
+    await recordAuditLog({
+      eventType: "meal_deleted",
+      entryId,
+      summary: `Deleted meal${removed ? ` (${removed.mealSlot}, ${Math.round(removed.totals.calories)} kcal)` : ""}`,
+      payload: removed ? { mealSlot: removed.mealSlot, status: removed.status, itemCount: removed.items.length, totals: removed.totals } : {},
+    });
     return;
   }
   const { auth, db, storage } = getFirebaseServices();
@@ -1400,10 +1601,11 @@ export async function deleteMealEntry(entryId: string): Promise<void> {
   if (!uid) throw new Error("Sign in required.");
   const refDoc = doc(db, "users", uid, "entries", entryId);
   let photoPaths: string[] = [];
+  let existing: FoodEntry | undefined;
   try {
     const snap = await getDoc(refDoc);
     if (snap.exists()) {
-      const existing = snap.data() as FoodEntry;
+      existing = snap.data() as FoodEntry;
       photoPaths = existing.rawInput?.photoPaths ?? [];
     }
   } catch {
@@ -1418,6 +1620,12 @@ export async function deleteMealEntry(entryId: string): Promise<void> {
   if (photoPaths.length > 0) {
     await Promise.allSettled(photoPaths.map((p) => deleteObject(ref(storage, p))));
   }
+  await recordAuditLog({
+    eventType: "meal_deleted",
+    entryId,
+    summary: `Deleted meal${existing ? ` (${existing.mealSlot}, ${Math.round(existing.totals.calories)} kcal)` : ""}`,
+    payload: existing ? { mealSlot: existing.mealSlot, status: existing.status, itemCount: existing.items.length, totals: existing.totals } : {},
+  });
 }
 
 export async function saveUserProfile(
@@ -1497,6 +1705,11 @@ export async function saveCustomFood(
     list.sort((a, b) => a.name.localeCompare(b.name));
     store.customFoods = list;
     saveDemoStore(store);
+    await recordAuditLog({
+      eventType: "custom_food_saved",
+      summary: `Saved custom food: ${saved.name}`,
+      payload: { customFoodId: saved.id, name: saved.name, calories: saved.nutrients.calories },
+    });
     return saved;
   }
 
@@ -1504,6 +1717,11 @@ export async function saveCustomFood(
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Sign in required.");
   await setDoc(doc(db, "users", uid, "customFoods", id), saved);
+  await recordAuditLog({
+    eventType: "custom_food_saved",
+    summary: `Saved custom food: ${saved.name}`,
+    payload: { customFoodId: saved.id, name: saved.name, calories: saved.nutrients.calories },
+  });
   return saved;
 }
 
