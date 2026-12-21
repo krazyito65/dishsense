@@ -666,7 +666,7 @@ export function exportDailySummaryCsv(days: readonly DailySummary[], unitPrefs: 
     "Fiber (g)",
     "Sugar (g)",
     "Fat (g)",
-    "Sat Fat (g)",
+    "Saturated Fat (g)",
     "Cholesterol (mg)",
     sodiumHeader,
     waterHeader,

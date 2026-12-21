@@ -423,7 +423,7 @@ export function EditMealDrawer({
                     { key: "sugar_g", label: "Sugar (g)" },
                     { key: "fiber_g", label: "Fiber (g)" },
                     { key: "fat_g", label: "Fat (g)" },
-                    { key: "saturated_fat_g", label: "Sat. Fat (g)" },
+                    { key: "saturated_fat_g", label: "Saturated Fat (g)" },
                     { key: "sodium_mg", label: "Sodium (mg)" },
                     { key: "cholesterol_mg", label: "Cholesterol (mg)" },
                   ] as const

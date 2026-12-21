@@ -9,6 +9,7 @@ import {
   METRIC_LABELS,
   resolveGoalsForDay,
   shiftDayKey,
+  sodiumMgToSaltGrams,
   todayLocalDayKey,
   type FoodEntry,
   type MealSlot,
@@ -332,16 +333,28 @@ export function DashboardPage({
               <div className="flex flex-wrap gap-2">
                 {extraMetrics.map((metric) => {
                   const val = dayTotals[metric];
-                  const formatted =
+                  const chipLabel =
                     metric === "sodium_mg"
-                      ? formatSodiumValue(val, profile.unitPrefs.sodiumDisplay)
-                      : `${Math.round(val * 10) / 10} ${METRIC_LABELS[metric].unit}`;
+                      ? profile.unitPrefs.sodiumDisplay === "salt_g"
+                        ? "Salt"
+                        : "Sodium"
+                      : METRIC_LABELS[metric].shortLabel;
+                  const formatted =
+                    metric === "calories"
+                      ? Math.round(val).toLocaleString()
+                      : metric === "sodium_mg"
+                        ? profile.unitPrefs.sodiumDisplay === "salt_g"
+                          ? `${sodiumMgToSaltGrams(val).toFixed(2)} g`
+                          : `${Math.round(val).toLocaleString()} mg`
+                        : metric === "cholesterol_mg"
+                          ? `${Math.round(val).toLocaleString()} mg`
+                          : `${Math.round(val * 10) / 10} ${METRIC_LABELS[metric].unit}`;
                   return (
                     <span
                       key={metric}
                       className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/80 bg-[#FAF8F5] px-2.5 py-1 text-[11px] text-stone-600 dark:border-stone-800 dark:bg-[#24201C] dark:text-stone-300"
                     >
-                      <span className="text-stone-400">{METRIC_LABELS[metric].shortLabel}</span>
+                      <span className="text-stone-400">{chipLabel}</span>
                       <span className="font-semibold tabular-nums text-stone-800 dark:text-stone-100">
                         {formatted}
                       </span>
@@ -680,12 +693,12 @@ export function DashboardPage({
                                   </span>
                                 </div>
                                 <div className="flex flex-wrap gap-2.5 tabular-nums text-[11px] text-stone-600 dark:text-stone-300">
-                                  <span>{Math.round(item.nutrients.calories)} kcal</span>
+                                  <span>{Math.round(item.nutrients.calories)} calories</span>
                                   <span className="font-medium text-teal-700 dark:text-teal-300">
-                                    {item.nutrients.protein_g}g P
+                                    {item.nutrients.protein_g}g protein
                                   </span>
-                                  <span>{item.nutrients.carbs_g}g C</span>
-                                  <span>{item.nutrients.fat_g}g F</span>
+                                  <span>{item.nutrients.carbs_g}g carbs</span>
+                                  <span>{item.nutrients.fat_g}g fat</span>
                                   {item.nutrients.sugar_g > 0 && (
                                     <span className="text-amber-700 dark:text-amber-300">
                                       {item.nutrients.sugar_g}g sugar

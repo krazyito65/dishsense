@@ -460,8 +460,14 @@ export function AnalyticsAndDoctorReportPage({
                   Weekday vs. Weekend Averages
                 </h3>
                 <span className="text-[11px] text-stone-400">
-                  {report.insights.weekdayVsWeekend.weekdayCount} wd ·{" "}
-                  {report.insights.weekdayVsWeekend.weekendCount} we
+                  {report.insights.weekdayVsWeekend.weekdayCount}{" "}
+                  {report.insights.weekdayVsWeekend.weekdayCount === 1
+                    ? "weekday"
+                    : "weekdays"}{" "}
+                  · {report.insights.weekdayVsWeekend.weekendCount}{" "}
+                  {report.insights.weekdayVsWeekend.weekendCount === 1
+                    ? "weekend"
+                    : "weekends"}
                 </span>
               </div>
               <table className="w-full text-left text-xs">
@@ -510,7 +516,7 @@ export function AnalyticsAndDoctorReportPage({
                         {slot.slot}
                       </span>
                       <span className="tabular-nums text-stone-500 dark:text-stone-400">
-                        {slot.calories} kcal ({slot.calorieSharePct}%) · {slot.entryCount} meal(s)
+                        {slot.calories} calories ({slot.calorieSharePct}%) · {slot.entryCount} meal(s)
                       </span>
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-full bg-stone-100 dark:bg-stone-800">
@@ -528,7 +534,7 @@ export function AnalyticsAndDoctorReportPage({
                 </span>
                 <span className="font-semibold tabular-nums text-stone-900 dark:text-stone-100 print:text-stone-900">
                   {report.insights.lateNight.calorieSharePct}% (
-                  {report.insights.lateNight.calories} kcal)
+                  {report.insights.lateNight.calories} calories)
                 </span>
               </div>
             </div>
@@ -564,10 +570,10 @@ export function AnalyticsAndDoctorReportPage({
                           {food.count}×
                         </td>
                         <td className="py-2 pr-2 tabular-nums text-stone-500 dark:text-stone-400">
-                          {food.avgCalories} kcal
+                          {food.avgCalories} calories
                         </td>
                         <td className="py-2 tabular-nums font-medium text-stone-800 dark:text-stone-100 print:text-stone-900">
-                          {food.totalCalories} kcal
+                          {food.totalCalories} calories
                         </td>
                       </tr>
                     ))}
@@ -676,7 +682,7 @@ export function AnalyticsAndDoctorReportPage({
                   {d.entryCount}
                 </td>
                 <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
-                  {d.totals.calories} kcal
+                  {d.totals.calories} calories
                 </td>
                 <td className="py-2.5 pr-3 tabular-nums font-medium text-teal-700 dark:text-teal-300 print:text-stone-900">
                   {d.totals.protein_g} g

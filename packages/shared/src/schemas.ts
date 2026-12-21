@@ -24,7 +24,7 @@ export type MetricKey = z.infer<typeof MetricKeySchema>;
 export const ALL_METRIC_KEYS: readonly MetricKey[] = MetricKeySchema.options;
 
 export const METRIC_LABELS: Record<MetricKey, { label: string; shortLabel: string; unit: string }> = {
-  calories: { label: "Calories", shortLabel: "Cal", unit: "kcal" },
+  calories: { label: "Calories", shortLabel: "Calories", unit: "calories" },
   protein_g: { label: "Protein", shortLabel: "Protein", unit: "g" },
   carbs_g: { label: "Total Carbs", shortLabel: "Carbs", unit: "g" },
   fat_g: { label: "Total Fat", shortLabel: "Fat", unit: "g" },
@@ -32,8 +32,8 @@ export const METRIC_LABELS: Record<MetricKey, { label: string; shortLabel: strin
   fiber_g: { label: "Fiber", shortLabel: "Fiber", unit: "g" },
   sugar_g: { label: "Sugar", shortLabel: "Sugar", unit: "g" },
   net_carbs_g: { label: "Net Carbs", shortLabel: "Net Carbs", unit: "g" },
-  saturated_fat_g: { label: "Saturated Fat", shortLabel: "Sat Fat", unit: "g" },
-  cholesterol_mg: { label: "Cholesterol", shortLabel: "Chol", unit: "mg" },
+  saturated_fat_g: { label: "Saturated Fat", shortLabel: "Saturated Fat", unit: "g" },
+  cholesterol_mg: { label: "Cholesterol", shortLabel: "Cholesterol", unit: "mg" },
   water_ml: { label: "Water Intake", shortLabel: "Water", unit: "mL" },
 };
 

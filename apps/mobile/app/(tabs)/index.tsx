@@ -11,6 +11,7 @@ import {
   METRIC_LABELS,
   resolveGoalsForDay,
   shiftDayKey,
+  sodiumMgToSaltGrams,
   todayLocalDayKey,
   type FoodEntry,
   type MetricKey,
@@ -358,12 +359,24 @@ export default function TodayScreen() {
             const evalRes = evaluateGoalProgress(metric, val, rule);
             const pct = Math.min(100, Math.round(evalRes.ratio * 100));
             const accent = metricColor(metric, evalRes.status);
+            const cardLabel =
+              metric === "sodium_mg"
+                ? profile.unitPrefs.sodiumDisplay === "salt_g"
+                  ? "Salt"
+                  : "Sodium"
+                : METRIC_LABELS[metric].shortLabel;
             const displayVal =
               metric === "water_ml"
                 ? formatWaterValue(val, profile.unitPrefs.waterUnit)
                 : metric === "sodium_mg"
-                  ? formatSodiumValue(val, profile.unitPrefs.sodiumDisplay)
-                  : `${Math.round(val * 10) / 10} ${METRIC_LABELS[metric].unit}`;
+                  ? profile.unitPrefs.sodiumDisplay === "salt_g"
+                    ? `${sodiumMgToSaltGrams(val).toFixed(2)} g`
+                    : `${Math.round(val).toLocaleString()} mg`
+                  : metric === "calories"
+                    ? `${Math.round(val).toLocaleString()}`
+                    : metric === "cholesterol_mg"
+                      ? `${Math.round(val).toLocaleString()} mg`
+                      : `${Math.round(val * 10) / 10} ${METRIC_LABELS[metric].unit}`;
 
             return (
               <View
@@ -374,7 +387,7 @@ export default function TodayScreen() {
                 ]}
               >
                 <Text style={[styles.metricLabel, { color: colors.textMuted }]}>
-                  {METRIC_LABELS[metric].shortLabel}
+                  {cardLabel}
                 </Text>
                 <Text style={[styles.metricValue, { color: colors.textPrimary }]}>
                   {displayVal}
@@ -400,10 +413,22 @@ export default function TodayScreen() {
             <View style={styles.extraChips}>
               {extraMetrics.map((metric) => {
                 const val = dayTotals[metric];
-                const formatted =
+                const pillLabel =
                   metric === "sodium_mg"
-                    ? formatSodiumValue(val, profile.unitPrefs.sodiumDisplay)
-                    : `${Math.round(val * 10) / 10} ${METRIC_LABELS[metric].unit}`;
+                    ? profile.unitPrefs.sodiumDisplay === "salt_g"
+                      ? "Salt"
+                      : "Sodium"
+                    : METRIC_LABELS[metric].shortLabel;
+                const formatted =
+                  metric === "calories"
+                    ? Math.round(val).toLocaleString()
+                    : metric === "sodium_mg"
+                      ? profile.unitPrefs.sodiumDisplay === "salt_g"
+                        ? `${sodiumMgToSaltGrams(val).toFixed(2)} g`
+                        : `${Math.round(val).toLocaleString()} mg`
+                      : metric === "cholesterol_mg"
+                        ? `${Math.round(val).toLocaleString()} mg`
+                        : `${Math.round(val * 10) / 10} ${METRIC_LABELS[metric].unit}`;
                 return (
                   <View
                     key={metric}
@@ -413,7 +438,7 @@ export default function TodayScreen() {
                     ]}
                   >
                     <Text style={[styles.extraPillLabel, { color: colors.textMuted }]}>
-                      {METRIC_LABELS[metric].shortLabel}{" "}
+                      {pillLabel}{" "}
                     </Text>
                     <Text style={[styles.extraPillVal, { color: colors.textPrimary }]}>
                       {formatted}
@@ -576,8 +601,9 @@ export default function TodayScreen() {
                           </Text>
                         </Text>
                         <Text style={[styles.itemMacros, { color: colors.textSecondary }]}>
-                          {Math.round(item.nutrients.calories)} kcal · {item.nutrients.protein_g}g P ·{" "}
-                          {item.nutrients.carbs_g}g C · {item.nutrients.fat_g}g F
+                          {Math.round(item.nutrients.calories)} calories ·{" "}
+                          {item.nutrients.protein_g}g protein · {item.nutrients.carbs_g}g carbs ·{" "}
+                          {item.nutrients.fat_g}g fat
                           {item.nutrients.sugar_g > 0 ? ` · ${item.nutrients.sugar_g}g sugar` : ""}
                           {item.nutrients.fiber_g > 0 ? ` · ${item.nutrients.fiber_g}g fiber` : ""}
                           {" · "}

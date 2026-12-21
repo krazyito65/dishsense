@@ -501,21 +501,21 @@ export function SettingsAndSharesPage({
                   <div className="space-y-3 rounded-xl border border-stone-200 bg-white p-3.5 dark:border-stone-700 dark:bg-stone-950">
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
                       <div>
-                        <div className="text-[10px] text-stone-400">BMR</div>
+                        <div className="text-[10px] text-stone-400">Resting burn (BMR)</div>
                         <div className="font-semibold tabular-nums text-stone-800 dark:text-stone-100">
-                          {calcResult.bmr} kcal
+                          {calcResult.bmr} calories
                         </div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-stone-400">TDEE</div>
+                        <div className="text-[10px] text-stone-400">Daily burn (TDEE)</div>
                         <div className="font-semibold tabular-nums text-stone-800 dark:text-stone-100">
-                          {calcResult.tdee} kcal
+                          {calcResult.tdee} calories
                         </div>
                       </div>
                       <div>
                         <div className="text-[10px] text-stone-400">Calories</div>
                         <div className="font-semibold tabular-nums text-teal-700 dark:text-teal-300">
-                          {calcResult.calories} kcal
+                          {calcResult.calories} calories
                         </div>
                       </div>
                       <div>
@@ -648,13 +648,15 @@ export function SettingsAndSharesPage({
                     <span className="font-medium text-stone-800 dark:text-stone-100">
                       {METRIC_LABELS[metric].label}
                     </span>
-                    <span className="text-stone-400">
-                      (
-                      {metric === "water_ml" && draftProfile.unitPrefs.waterUnit === "fl_oz"
-                        ? "fl oz"
-                        : METRIC_LABELS[metric].unit}
-                      )
-                    </span>
+                    {metric !== "calories" && (
+                      <span className="text-stone-400">
+                        (
+                        {metric === "water_ml" && draftProfile.unitPrefs.waterUnit === "fl_oz"
+                          ? "fl oz"
+                          : METRIC_LABELS[metric].unit}
+                        )
+                      </span>
+                    )}
                   </label>
                   <div className="flex items-center gap-2">
                     <select
@@ -741,10 +743,22 @@ export function SettingsAndSharesPage({
                         )}
                       </div>
                       <div className="text-[11px] tabular-nums text-stone-600 dark:text-stone-300">
-                        {h.goals.calories?.target ? `${h.goals.calories.target} kcal · ` : ""}
-                        {h.goals.protein_g?.target ? `${h.goals.protein_g.target}g P · ` : ""}
-                        {h.goals.carbs_g?.target ? `${h.goals.carbs_g.target}g C · ` : ""}
-                        {h.goals.sodium_mg?.target ? `${h.goals.sodium_mg.target}mg Na` : ""}
+                        {[
+                          h.goals.calories?.target
+                            ? `${h.goals.calories.target} calories`
+                            : null,
+                          h.goals.protein_g?.target
+                            ? `${h.goals.protein_g.target}g protein`
+                            : null,
+                          h.goals.carbs_g?.target
+                            ? `${h.goals.carbs_g.target}g carbs`
+                            : null,
+                          h.goals.sodium_mg?.target
+                            ? `${h.goals.sodium_mg.target} mg sodium`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </div>
                     </div>
                   ))}
@@ -864,9 +878,9 @@ export function SettingsAndSharesPage({
                     { key: "sugar_g", label: "Sugar (g)" },
                     { key: "fiber_g", label: "Fiber (g)" },
                     { key: "fat_g", label: "Fat (g)" },
-                    { key: "saturated_fat_g", label: "Sat. Fat (g)" },
+                    { key: "saturated_fat_g", label: "Saturated Fat (g)" },
                     { key: "sodium_mg", label: "Sodium (mg)" },
-                    { key: "cholesterol_mg", label: "Chol. (mg)" },
+                    { key: "cholesterol_mg", label: "Cholesterol (mg)" },
                   ] as const
                 ).map(({ key, label }) => (
                   <label key={key} className="space-y-1 text-xs">
@@ -954,9 +968,9 @@ export function SettingsAndSharesPage({
                       ) : null}
                     </div>
                     <div className="mt-0.5 text-[11px] tabular-nums text-stone-500 dark:text-stone-400">
-                      {food.servingDescription} · {food.nutrients.calories} kcal ·{" "}
-                      {food.nutrients.protein_g}g P · {food.nutrients.carbs_g}g C ·{" "}
-                      {food.nutrients.fat_g}g F · {food.nutrients.sodium_mg}mg Na
+                      {food.servingDescription} · {food.nutrients.calories} calories ·{" "}
+                      {food.nutrients.protein_g}g protein · {food.nutrients.carbs_g}g carbs ·{" "}
+                      {food.nutrients.fat_g}g fat · {food.nutrients.sodium_mg} mg sodium
                       {food.barcode ? ` · UPC ${food.barcode}` : ""}
                     </div>
                   </div>

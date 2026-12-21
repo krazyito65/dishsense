@@ -108,6 +108,9 @@ function formatUnitShort(metric: MetricKey, unitPrefs: UnitPrefs): string {
 function formatAmountCompact(metric: MetricKey, value: number, unitPrefs: UnitPrefs): string {
   if (metric === "water_ml") return formatWaterValue(value, unitPrefs.waterUnit);
   if (metric === "sodium_mg") return formatSodiumValue(value, unitPrefs.sodiumDisplay);
+  if (metric === "calories" || metric === "cholesterol_mg") {
+    return `${Math.round(value).toLocaleString()} ${METRIC_LABELS[metric].unit}`;
+  }
   return `${roundTo(value, 1)} ${METRIC_LABELS[metric].unit}`;
 }
 
