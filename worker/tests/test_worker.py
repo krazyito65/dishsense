@@ -1774,6 +1774,189 @@ def test_ollama_pipeline_dedicated_vision_model_think_false_and_dual_evict(
     assert evicted == ["gemma3:12b", "qwen3.5:9b"]
 
 
+def test_usda_local_prefers_regular_serving_over_miniature(tmp_path: Path) -> None:
+    import sqlite3
+
+    from dishsense_worker.usda_local import search_local_usda
+
+    db_path = tmp_path / "usda_portions.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE foods (
+                fdc_id INTEGER PRIMARY KEY,
+                source TEXT NOT NULL,
+                description TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT '',
+                calories REAL NOT NULL DEFAULT 0,
+                protein_g REAL NOT NULL DEFAULT 0,
+                carbs_g REAL NOT NULL DEFAULT 0,
+                fat_g REAL NOT NULL DEFAULT 0,
+                fiber_g REAL NOT NULL DEFAULT 0,
+                sugar_g REAL NOT NULL DEFAULT 0,
+                satfat_g REAL NOT NULL DEFAULT 0,
+                sodium_mg REAL NOT NULL DEFAULT 0,
+                cholesterol_mg REAL NOT NULL DEFAULT 0
+            );
+            CREATE TABLE portions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fdc_id INTEGER NOT NULL,
+                description TEXT NOT NULL,
+                grams REAL NOT NULL
+            );
+            CREATE VIRTUAL TABLE foods_fts USING fts5(
+                description,
+                content='foods',
+                content_rowid='fdc_id'
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO foods VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                2708517,
+                "fndds",
+                "Taco, corn tortilla, pork, cheese",
+                "Burritos and tacos",
+                251.0,
+                14.8,
+                15.3,
+                14.5,
+                2.1,
+                0.3,
+                4.6,
+                369.0,
+                51.0,
+            ),
+        )
+        conn.executemany(
+            "INSERT INTO portions (fdc_id, description, grams) VALUES (?, ?, ?)",
+            [
+                (2708517, "1 miniature", 50.0),
+                (2708517, "1 cup", 120.0),
+                (2708517, "1 small/regular", 105.0),
+                (2708517, "1 large", 160.0),
+            ],
+        )
+        conn.execute("INSERT INTO foods_fts(foods_fts) VALUES('rebuild')")
+        conn.commit()
+    finally:
+        conn.close()
+
+    hits = search_local_usda("pork taco", db_path, limit=2)
+    assert hits[0].serving_description == "1 small/regular = 105 g"
+    assert hits[0].serving_grams == 105.0
+    assert hits[0].nutrients_per_serving.calories == 263.6
+
+
+def test_ollama_pipeline_deterministically_scales_grounded_nutrients_in_python() -> None:
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+
+    taco_cand = GroundedFoodCandidate(
+        source="usda_local",
+        source_ref="fdc:2708515",
+        name="Taco, corn tortilla, beef, cheese",
+        serving_description="1 small/regular = 105 g",
+        serving_grams=105.0,
+        per_100g=NutrientValues(
+            calories=249.0,
+            protein_g=15.5,
+            carbs_g=15.3,
+            fat_g=13.9,
+            sodium_mg=375.0,
+            fiber_g=2.1,
+            sugar_g=0.3,
+            saturated_fat_g=4.5,
+            cholesterol_mg=46.0,
+        ),
+        nutrients_per_serving=NutrientValues(
+            calories=261.4,
+            protein_g=16.3,
+            carbs_g=16.1,
+            fat_g=14.6,
+            sodium_mg=393.8,
+            fiber_g=2.2,
+            sugar_g=0.3,
+            saturated_fat_g=4.7,
+            cholesterol_mg=48.3,
+        ),
+    )
+    water_cand = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="022592007014",
+        name="Bottled Spring Water",
+        serving_description="499.8 g",
+        serving_grams=499.8,
+        nutrients_per_serving=NutrientValues(calories=0.0),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Bistec Taco",
+                    restaurant=None,
+                    portion_description="2 tacos",
+                    source="usda",
+                    source_ref="fdc:2708515",
+                    serving_multiplier=2.0,
+                    grams_per_unit=None,
+                    confidence=0.9,
+                    # Intentionally scrambled numbers from a 12B model
+                    nutrients=_req_nutrients(
+                        calories=265.0, protein_g=32.6, fat_g=0.6, sodium_mg=2917.6
+                    ),
+                ),
+                AnalyzedFoodItem(
+                    name="Bistec Street Taco",
+                    restaurant=None,
+                    portion_description="3 street tacos",
+                    source="usda",
+                    source_ref="fdc:2708515",
+                    serving_multiplier=3.0,
+                    grams_per_unit=80.0,
+                    confidence=0.9,
+                    nutrients=_req_nutrients(calories=100.0, fat_g=0.1, sodium_mg=5000.0),
+                ),
+                AnalyzedFoodItem(
+                    name="Bottled Spring Water",
+                    restaurant=None,
+                    portion_description="499.8 g",
+                    source="openfoodfacts",
+                    source_ref="022592007014",
+                    serving_multiplier=None,
+                    grams_per_unit=None,
+                    confidence=1.0,
+                    nutrients=_req_nutrients(calories=0.0),
+                ),
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=499.8,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(
+            description="2 bistec tacos, 3 small bistec street tacos, water",
+            grounded_candidates=[taco_cand, water_cand],
+        )
+
+    # Item 1: exact 2x nutrients_per_serving
+    assert res.items[0].nutrients.calories == 522.8
+    assert res.items[0].nutrients.fat_g == 29.2
+    assert res.items[0].nutrients.sodium_mg == 787.6
+    # Item 2: exact (3 * 80) / 100 = 2.4x per_100g
+    assert res.items[1].nutrients.calories == 597.6
+    assert res.items[1].nutrients.fat_g == 33.4
+    assert res.items[1].nutrients.sodium_mg == 900.0
+    # Item 3: '499.8 g' inferred as multiplier 1.0 (never 499.8x)
+    assert res.items[2].nutrients.calories == 0.0
+
+
 def test_process_single_entry_uses_two_pass_visual_grounding_for_photo_only_meal(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

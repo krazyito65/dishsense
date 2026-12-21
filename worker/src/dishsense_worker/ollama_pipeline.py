@@ -48,7 +48,14 @@ CRITICAL RULES:
    - Respect variant qualifiers strictly (e.g., "no salt added", "diet", "zero", "light",
      "in olive oil"). Never copy a 0-calorie Diet/Zero entry for a regular soda.
    - When using a reference, copy its exact `ref=...` value into `source_ref`. NEVER invent URLs.
-   - If no reference matches, set source="ollama_estimate" and source_ref=null.
+   - When using a grounded `source_ref` (`custom`, `openfoodfacts`, or `usda`), ALWAYS set
+     `serving_multiplier` to the exact count of servings eaten (e.g. `1.0`, `2.0`, `3.0`, `0.5`)
+     and optionally set `grams_per_unit` ONLY if one unit's weight differs from the reference's
+     listed serving weight (e.g. `80` g for one small street taco vs `105` g regular taco; `null`
+     otherwise). Python deterministically scales all 10 nutrients from the reference so you never
+     drop digits or swap columns.
+   - If no reference matches, set source="ollama_estimate", source_ref=null,
+     serving_multiplier=null, and grams_per_unit=null.
 3. LABEL CONFLICTS -> CLARIFYING QUESTION:
    - If a chosen branded/barcode reference lists `CONFLICTS` and the user has NOT already answered
      a clarification question, do NOT guess silently: set `needs_clarification=true`, ask one short
@@ -65,7 +72,8 @@ CRITICAL RULES:
      "2X BISTEC", "3X Al Pastor", "2 tacos", "2 pastries"), emit ONE item with
      `portion_description` stating the full count (e.g., "2 tacos", "3 tacos") and multiply ALL
      10 nutrient values by the total count eaten (combined total for all 2 or 3 units, NEVER a
-     single unit).
+     single unit). For grounded references, also set `serving_multiplier` to the exact unit count
+     (e.g. `2.0` or `3.0`) so Python scales the reference nutrients deterministically.
    - Keep each item's `calories` consistent with `4*protein_g + 4*carbs_g + 9*fat_g` and avoid
      inflating carbs or sugar on standard pitas or savory grilled meats (a regular 6-7" pita has
      ~33-38g carbs and ~1-2g sugar).
@@ -122,6 +130,25 @@ class AnalyzedFoodItem(BaseModel):
     portion_description: str = Field(min_length=1)
     source: Literal["custom", "openfoodfacts", "usda", "ollama_estimate"]
     source_ref: str | None
+    serving_multiplier: float | None = Field(
+        default=None,
+        gt=0.0,
+        le=50.0,
+        description=(
+            "Number of reference servings eaten when using a grounded source_ref "
+            "(e.g. 2.0 for 2 tacos, 3.0 for 3 tacos, 0.5 for half); null for ollama_estimate."
+        ),
+    )
+    grams_per_unit: float | None = Field(
+        default=None,
+        gt=0.0,
+        le=2000.0,
+        description=(
+            "Weight in grams of ONE unit if visually smaller/larger than the reference serving "
+            "weight (e.g. 80 for one small street taco vs 105g regular taco); null to use the "
+            "reference's listed serving weight."
+        ),
+    )
     confidence: float = Field(ge=0.0, le=1.0)
     nutrients: RequiredNutrientValues
 
@@ -181,6 +208,69 @@ _CONCENTRATED_SODIUM_RE = re.compile(
     r"fish\s+sauce|oyster\s+sauce|pickle\s+brine|anchov|capers)\b",
     re.IGNORECASE,
 )
+
+
+_UNIT_AFTER_QTY_RE = re.compile(
+    r"^\s*(?:g|gm|gms|gram|grams|mg|kg|ml|mL|l|oz|fl\.?\s*oz|lb|lbs|kcal|cal|%)\b",
+    re.IGNORECASE,
+)
+
+
+def _infer_multiplier_from_portion(portion: str) -> float:
+    """Infer serving count from portion text without misreading weights/volumes like '499.8 g'."""
+    text = portion.strip().lower()
+    if not text:
+        return 1.0
+    if re.search(r"\b(?:half|1/2)\b", text):
+        return 0.5
+    m_x = re.match(r"^\s*(\d+(?:\.\d+)?)\s*x\b", text)
+    if m_x:
+        return min(20.0, max(0.25, float(m_x.group(1))))
+    m_num = re.match(r"^\s*(\d+(?:\.\d+)?)(.*)$", text)
+    if m_num:
+        rest = m_num.group(2)
+        if _UNIT_AFTER_QTY_RE.match(rest):
+            return 1.0
+        return min(20.0, max(0.25, float(m_num.group(1))))
+    return 1.0
+
+
+def _scale_candidate_nutrients(
+    cand: GroundedFoodCandidate,
+    *,
+    serving_multiplier: float,
+    grams_per_unit: float | None,
+) -> RequiredNutrientValues:
+    """Deterministically scale all 10 nutrients in Python from a grounded candidate."""
+    if grams_per_unit is not None and cand.per_100g is not None and cand.source != "custom":
+        base = cand.per_100g
+        if (
+            cand.serving_grams is not None
+            and serving_multiplier >= 1.5
+            and grams_per_unit > cand.serving_grams * 1.6
+        ):
+            total_grams = grams_per_unit
+        else:
+            total_grams = grams_per_unit * serving_multiplier
+        factor = total_grams / 100.0
+    else:
+        base = cand.nutrients_per_serving
+        factor = serving_multiplier
+
+    carbs = round(base.carbs_g * factor, 1)
+    fiber = round(base.fiber_g * factor, 1)
+    return RequiredNutrientValues(
+        calories=round(base.calories * factor, 1),
+        protein_g=round(base.protein_g * factor, 1),
+        carbs_g=carbs,
+        fat_g=round(base.fat_g * factor, 1),
+        sodium_mg=round(base.sodium_mg * factor, 1),
+        fiber_g=fiber,
+        sugar_g=round(base.sugar_g * factor, 1),
+        net_carbs_g=round(max(0.0, carbs - fiber), 1),
+        saturated_fat_g=round(base.saturated_fat_g * factor, 1),
+        cholesterol_mg=round(base.cholesterol_mg * factor, 1),
+    )
 
 
 def _strip_json_fences(raw: str) -> str:
@@ -477,9 +567,11 @@ class OllamaDishAnalyzer:
 
             assert parsed is not None
             valid_refs: dict[str, Literal["custom", "openfoodfacts", "usda"]] = {}
+            candidate_by_ref: dict[str, GroundedFoodCandidate] = {}
             for cand in grounded_candidates or []:
                 if not cand.source_ref:
                     continue
+                candidate_by_ref[cand.source_ref] = cand
                 if cand.source == "custom":
                     valid_refs[cand.source_ref] = "custom"
                 elif cand.source == "openfoodfacts":
@@ -497,6 +589,18 @@ class OllamaDishAnalyzer:
                     item.source_ref = None
                 elif item.source_ref is not None and item.source_ref in valid_refs:
                     item.source = valid_refs[item.source_ref]
+                    cand_match = candidate_by_ref.get(item.source_ref)
+                    if cand_match is not None:
+                        mult = (
+                            item.serving_multiplier
+                            if item.serving_multiplier is not None
+                            else _infer_multiplier_from_portion(item.portion_description)
+                        )
+                        item.nutrients = _scale_candidate_nutrients(
+                            cand_match,
+                            serving_multiplier=mult,
+                            grams_per_unit=item.grams_per_unit,
+                        )
                 else:
                     item.source = "ollama_estimate"
                     item.source_ref = None

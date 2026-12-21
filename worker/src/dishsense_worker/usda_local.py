@@ -12,6 +12,27 @@ _STOP_WORDS = frozenset(
     {"and", "the", "for", "with", "from", "have", "had", "ate", "some", "half", "side"}
 )
 _COMPONENT_KEYWORDS = ("filling", "seasoning", "mix", "shell", "crust")
+_REGULAR_PORTION_RE = re.compile(
+    r"\b(?:small/regular|regular|medium|standard|1\s+serving|1\s+sandwich|1\s+taco|"
+    r"1\s+burger|1\s+pita|1\s+wrap|1\s+burrito|1\s+bowl|1\s+entree|1\s+plate|"
+    r"1\s+piece|1\s+slice|1\s+patty|1\s+fillet|1\s+breast|1\s+pastry)\b",
+    re.IGNORECASE,
+)
+_SMALL_PORTION_RE = re.compile(r"\b(?:miniature|mini|bite|tbsp|tsp)\b", re.IGNORECASE)
+_LARGE_PORTION_RE = re.compile(r"\b(?:extra\s+large|jumbo|large)\b", re.IGNORECASE)
+
+
+def _portion_priority(description: str) -> tuple[int, str]:
+    """Rank standard single-unit servings ahead of miniature, large, or spoon measures."""
+    desc = description.strip()
+    lower = desc.lower()
+    if _SMALL_PORTION_RE.search(lower):
+        return (3, lower)
+    if _LARGE_PORTION_RE.search(lower):
+        return (2, lower)
+    if _REGULAR_PORTION_RE.search(lower):
+        return (0, lower)
+    return (1, lower)
 
 
 def _tokenize_fts_query(raw_query: str) -> list[str]:
@@ -152,10 +173,12 @@ def search_local_usda(
                 FROM portions
                 WHERE fdc_id = ?
                 ORDER BY id ASC
-                LIMIT 6
+                LIMIT 12
                 """,
                 (fdc_id,),
             ).fetchall()
+            portion_rows.sort(key=lambda r: _portion_priority(str(r[0])))
+            portion_rows = portion_rows[:6]
             portions = [
                 f"{p_desc} = {_fmt_grams(float(str(p_grams)))}"
                 for p_desc, p_grams in portion_rows
