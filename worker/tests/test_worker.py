@@ -1632,6 +1632,148 @@ def test_ollama_pipeline_reconciles_macro_calorie_mismatch_and_preserves_alcohol
     assert res.items[1].nutrients.calories == 105.0
 
 
+def test_process_single_entry_runs_visual_prepass_even_with_receipt_text(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from dishsense_worker import daemon
+    from dishsense_worker.ollama_pipeline import VisualInspectionResult
+
+    prepass_calls = 0
+    local_queries: list[str] = []
+    seen_analyze_kwargs: dict[str, Any] = {}
+    audit_out: dict[str, Any] = {}
+
+    class FakeAnalyzer:
+        model = "gemma3:12b"
+        vision_model = "gemma3:12b"
+
+        def extract_visual_context(
+            self, _paths: list[Path], *, keep_alive: int | str = "30s"
+        ) -> VisualInspectionResult:
+            nonlocal prepass_calls
+            prepass_calls += 1
+            assert keep_alive == "30s"
+            return VisualInspectionResult(
+                photo_types=["receipt", "plated_food"],
+                detected_restaurant="Taqueria Sol",
+                dish_queries=["small street tacos no cheese"],
+                visual_observations=(
+                    "5 small street tacos on double mini corn tortillas, no cheese."
+                ),
+            )
+
+        def analyze_meal(self, **kwargs: Any) -> MealAnalysisResponse:
+            seen_analyze_kwargs.update(kwargs)
+            return MealAnalysisResponse(
+                items=[
+                    AnalyzedFoodItem(
+                        name="Bistec Street Tacos",
+                        restaurant="Taqueria Sol",
+                        portion_description="2 street tacos",
+                        source="ollama_estimate",
+                        source_ref=None,
+                        confidence=0.85,
+                        nutrients=_req_nutrients(calories=440, protein_g=30, carbs_g=40),
+                    )
+                ],
+                needs_clarification=False,
+                clarifications=[],
+                extracted_water_ml=None,
+                notes=None,
+            )
+
+    def fake_download(_remote: str, local: Path) -> None:
+        local.write_bytes(b"fake-jpeg")
+
+    monkeypatch.setattr(
+        daemon,
+        "search_local_usda",
+        lambda q, *_a, **_k: local_queries.append(q) or [],
+    )
+    monkeypatch.setattr(daemon, "search_branded_foods", lambda *_a, **_k: [])
+
+    receipt = (
+        "Taqueria Sol\n"
+        "100 Main Street\n"
+        "Anytown, TX 75000\n"
+        "1 Taco Mex\n"
+        "$15.95\n"
+        "2X BISTEC\n"
+        "3X Al Pastor\n"
+        "Subtotal\n"
+        "$15.95\n"
+        "Total\n"
+        "$17.27"
+    )
+    cfg = WorkerConfig(usda_local_db_path=str(tmp_path / "usda.db"))
+    cache = NutritionCache(tmp_path / "cache.sqlite")
+    daemon.process_single_entry(
+        {
+            "rawInput": {
+                "text": receipt,
+                "barcodes": [],
+                "photoPaths": ["users/u1/entries/e1/photo_0.jpg"],
+            }
+        },
+        config=cfg,
+        analyzer=FakeAnalyzer(),  # type: ignore[arg-type]
+        cache=cache,
+        audit_out=audit_out,
+        download_blob_fn=fake_download,
+    )
+
+    assert prepass_calls == 1
+    assert "no cheese" in str(seen_analyze_kwargs["visual_observations"])
+    assert "small street tacos no cheese" not in local_queries
+    assert "beef taco" in local_queries
+    assert audit_out["usedVisualPrepass"] is True
+    assert audit_out["visionModel"] == "gemma3:12b"
+    assert "no cheese" in str(audit_out["visualObservations"])
+
+
+def test_ollama_pipeline_dedicated_vision_model_think_false_and_dual_evict(
+    tmp_path: Path,
+) -> None:
+    from PIL import Image
+
+    from dishsense_worker.ollama_pipeline import VisualInspectionResult
+
+    img_path = tmp_path / "meal.jpg"
+    Image.new("RGB", (16, 16), color=(200, 100, 50)).save(img_path, format="JPEG")
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        calls.append((request.url.path, body))
+        if request.url.path == "/api/chat":
+            content = VisualInspectionResult(
+                photo_types=["plated_food"],
+                detected_restaurant=None,
+                dish_queries=["chicken shawarma pita"],
+                visual_observations="1 regular pita, light sauce, no cheese.",
+            ).model_dump_json()
+            return httpx.Response(200, json={"message": {"content": content}})
+        return httpx.Response(200, json={"done": True})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(
+            model="gemma3:12b",
+            vision_model="qwen3.5:9b",
+            client=client,
+        )
+        res = analyzer.extract_visual_context([img_path], keep_alive=0)
+        analyzer.evict_vram()
+
+    assert res is not None
+    assert calls[0][0] == "/api/chat"
+    assert calls[0][1]["model"] == "qwen3.5:9b"
+    assert calls[0][1]["think"] is False
+    assert calls[0][1]["keep_alive"] == 0
+    evicted = [body["model"] for path, body in calls if path == "/api/generate"]
+    assert evicted == ["gemma3:12b", "qwen3.5:9b"]
+
+
 def test_process_single_entry_uses_two_pass_visual_grounding_for_photo_only_meal(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

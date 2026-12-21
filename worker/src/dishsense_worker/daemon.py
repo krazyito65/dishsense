@@ -147,19 +147,25 @@ def process_single_entry(
 
         visual_observations: str | None = None
         used_visual_prepass = False
-        if local_photos and (not dish_queries or not prompt_description.strip()):
+        active_model = str(getattr(analyzer, "model", config.ollama_model))
+        active_vision_model = str(
+            getattr(analyzer, "vision_model", config.effective_vision_model)
+        )
+        if local_photos:
             used_visual_prepass = True
-            visual = analyzer.extract_visual_context(local_photos, keep_alive="30s")
+            prepass_keep_alive: int | str = "30s" if active_vision_model == active_model else 0
+            visual = analyzer.extract_visual_context(local_photos, keep_alive=prepass_keep_alive)
             if visual is not None:
                 visual_observations = visual.visual_observations
                 if not effective_restaurant and visual.detected_restaurant:
                     effective_restaurant = visual.detected_restaurant.strip() or None
-                existing_q = {q.lower() for q in dish_queries}
-                for vq in visual.dish_queries:
-                    clean_vq = vq.strip()
-                    if clean_vq and clean_vq.lower() not in existing_q:
-                        existing_q.add(clean_vq.lower())
-                        dish_queries.append(clean_vq)
+                if not dish_queries or len(prompt_description.strip().split()) <= 2:
+                    existing_q = {q.lower() for q in dish_queries}
+                    for vq in visual.dish_queries:
+                        clean_vq = vq.strip()
+                        if clean_vq and clean_vq.lower() not in existing_q:
+                            existing_q.add(clean_vq.lower())
+                            dish_queries.append(clean_vq)
 
         # 4. Nutrition grounding priority (deduplicated per dish; never sends receipt PII):
         #    (a) user saved custom foods -> (b) dual-source barcodes ->
@@ -240,11 +246,16 @@ def process_single_entry(
                 branded_added += len(grounded) - before
 
         # 5. Ollama vision + whole-dish structured analysis (always keep_alive=0 to free VRAM)
+        pass2_images: list[Path] | None = (
+            None
+            if (active_vision_model != active_model and visual_observations)
+            else (local_photos or None)
+        )
         analysis = analyzer.analyze_meal(
             description=prompt_description,
             restaurant=effective_restaurant,
             audio_transcript=str(audio_transcript) if audio_transcript else None,
-            image_paths=local_photos or None,
+            image_paths=pass2_images,
             clarification_answers=answered_clarifications or None,
             grounded_candidates=grounded or None,
             is_receipt=parsed_text.is_receipt,
@@ -263,8 +274,10 @@ def process_single_entry(
         audit_out.update(
             {
                 "model": config.ollama_model,
+                "visionModel": active_vision_model if used_visual_prepass else None,
                 "isReceipt": parsed_text.is_receipt,
                 "usedVisualPrepass": used_visual_prepass,
+                "visualObservations": visual_observations,
                 "photoCount": len(photo_paths_remote),
                 "barcodeCount": len(barcode_codes),
                 "dishQueries": dish_queries,
@@ -437,7 +450,11 @@ def run_batch(
     db = firestore.client()
     bucket = storage.bucket() if config.firebase_storage_bucket else None
     cache = NutritionCache(Path(config.cache_db_path))
-    analyzer = OllamaDishAnalyzer(base_url=config.ollama_base_url, model=config.ollama_model)
+    analyzer = OllamaDishAnalyzer(
+        base_url=config.ollama_base_url,
+        model=config.ollama_model,
+        vision_model=config.ollama_vision_model,
+    )
 
     queued_docs = list(
         db.collection_group("entries")

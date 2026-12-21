@@ -39,6 +39,7 @@ def _parse_env_file(env_path: Path) -> None:
 class WorkerConfig:
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "gemma3:12b"
+    ollama_vision_model: str | None = None
     whisper_model: str = "small.en"
     idle_threshold_seconds: int = 600
     game_process_blocklist: tuple[str, ...] = field(default_factory=lambda: DEFAULT_GAME_BLOCKLIST)
@@ -52,6 +53,10 @@ class WorkerConfig:
     cache_db_path: str = "./cache/nutrition_cache.sqlite"
     usda_local_db_path: str = "./cache/usda.db"
     ignore_game_guard: bool = False
+
+    @property
+    def effective_vision_model(self) -> str:
+        return self.ollama_vision_model or self.ollama_model
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> WorkerConfig:
@@ -67,9 +72,11 @@ class WorkerConfig:
             blocklist = tuple(item.strip() for item in raw_blocklist.split(",") if item.strip())
 
         usda_raw = os.getenv("USDA_API_KEY", "").strip()
+        vision_raw = os.getenv("OLLAMA_VISION_MODEL", "").strip()
         return cls(
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/"),
             ollama_model=os.getenv("OLLAMA_MODEL", "gemma3:12b").strip() or "gemma3:12b",
+            ollama_vision_model=vision_raw or None,
             whisper_model=os.getenv("WHISPER_MODEL", "small.en").strip() or "small.en",
             idle_threshold_seconds=int(os.getenv("IDLE_THRESHOLD_SECONDS", "600")),
             game_process_blocklist=blocklist,

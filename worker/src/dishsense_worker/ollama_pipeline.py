@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import re
@@ -138,7 +139,7 @@ class VisualInspectionResult(BaseModel):
     ] = Field(default_factory=list)
     detected_restaurant: str | None = None
     dish_queries: list[str] = Field(default_factory=list, max_length=6)
-    visual_observations: str | None = Field(default=None, max_length=400)
+    visual_observations: str | None = Field(default=None, max_length=600)
 
 
 VISION_PREPASS_PROMPT = (
@@ -146,10 +147,19 @@ VISION_PREPASS_PROMPT = (
     "(plated_food, nutrition_label, receipt, packaged_product, other), "
     "any visible restaurant or brand name, concise dish/product search queries "
     "(up to 6, e.g. 'beef corn tortilla taco', 'lime agua fresca' — never include addresses, "
-    "prices, server names, or combo headers like 'Taco Mex'), and concrete visual observations "
-    "(tortilla type/count, cup size, visible sides/sauces, portion sizes, or nutrition facts). "
-    "Return ONLY valid JSON matching the schema."
+    "prices, server names, or combo headers like 'Taco Mex'), and concrete visual ground truth "
+    "in visual_observations: exact item counts, relative portion size (e.g. small street tacos "
+    "vs. large restaurant tacos; thick palm-sized pastry vs. mini), tortilla/bread type and count "
+    "(single vs. double mini corn tortillas, flour, pita size), visible toppings AND notable "
+    "absences (e.g. 'no cheese', 'no creamy sauce', 'plain meat with cilantro/onion/lime'), "
+    "visible sides/cup sizes, and verbatim Nutrition Facts numbers when a nutrition label is "
+    "shown. Return ONLY valid JSON matching the schema."
 )
+
+
+def _supports_think_toggle(model_name: str) -> bool:
+    """Return True for reasoning-capable model families that accept Ollama's `think: false`."""
+    return bool(re.match(r"^(?:qwen3|deepseek-r1|qwq)", model_name.strip().lower()))
 
 
 class MealAnalysisResponse(BaseModel):
@@ -334,9 +344,11 @@ class OllamaDishAnalyzer:
         model: str = "gemma3:12b",
         timeout_seconds: float = 120.0,
         client: httpx.Client | None = None,
+        vision_model: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.vision_model = (vision_model or model).strip() or model
         self.timeout_seconds = timeout_seconds
         self._client = client
 
@@ -356,13 +368,13 @@ class OllamaDishAnalyzer:
         if not valid_paths:
             return None
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": self.vision_model,
             "stream": False,
             "keep_alive": keep_alive,
             "format": VisualInspectionResult.model_json_schema(),
             "options": {
                 "temperature": 0.1,
-                "num_predict": 600,
+                "num_predict": 800,
             },
             "messages": [
                 {
@@ -372,6 +384,8 @@ class OllamaDishAnalyzer:
                 }
             ],
         }
+        if _supports_think_toggle(self.vision_model):
+            payload["think"] = False
         http, owns = self._http()
         try:
             resp = http.post(f"{self.base_url}/api/chat", json=payload)
@@ -437,6 +451,8 @@ class OllamaDishAnalyzer:
                         user_msg,
                     ],
                 }
+                if _supports_think_toggle(self.model):
+                    payload["think"] = False
                 resp = http.post(f"{self.base_url}/api/chat", json=payload)
                 resp.raise_for_status()
                 body = resp.json()
@@ -532,15 +548,18 @@ class OllamaDishAnalyzer:
                 http.close()
 
     def evict_vram(self) -> None:
-        """Explicitly unload the model from GPU VRAM (keep_alive=0)."""
+        """Explicitly unload active synthesis & vision models from GPU VRAM (keep_alive=0)."""
+        models_to_evict = [self.model]
+        if self.vision_model != self.model:
+            models_to_evict.append(self.vision_model)
         http, owns = self._http()
         try:
-            http.post(
-                f"{self.base_url}/api/generate",
-                json={"model": self.model, "prompt": "", "keep_alive": 0, "stream": False},
-            )
-        except httpx.HTTPError:
-            pass
+            for model_name in models_to_evict:
+                with contextlib.suppress(httpx.HTTPError):
+                    http.post(
+                        f"{self.base_url}/api/generate",
+                        json={"model": model_name, "prompt": "", "keep_alive": 0, "stream": False},
+                    )
         finally:
             if owns:
                 http.close()
