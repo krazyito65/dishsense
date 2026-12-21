@@ -3,6 +3,7 @@ import {
   flOzToMl,
   formatLocalTime,
   formatSodiumValue,
+  formatWaterValue,
   getLocalDayKey,
   METRIC_LABELS,
   resolveGoalsForDay,
@@ -643,6 +644,21 @@ export function DashboardPage({
                             ))}
                           </div>
                         )}
+
+                        {entry.items.length === 0 &&
+                          entry.status === "completed" &&
+                          entry.extractedWaterMl !== undefined &&
+                          entry.extractedWaterMl > 0 && (
+                            <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl border border-sky-200/70 bg-sky-50/70 px-3 py-1.5 text-xs font-medium text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300">
+                              <Droplets className="h-3.5 w-3.5" />
+                              Logged{" "}
+                              {formatWaterValue(
+                                entry.extractedWaterMl,
+                                profile.unitPrefs.waterUnit,
+                              )}{" "}
+                              water
+                            </div>
+                          )}
 
                         {entry.items.length > 0 && (
                           <div className="mt-2.5 divide-y divide-stone-200/70 rounded-xl bg-white px-3 py-1 dark:divide-stone-800 dark:bg-[#1E1B18]">

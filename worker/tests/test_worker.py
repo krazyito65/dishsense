@@ -1088,6 +1088,7 @@ def test_off_corrupt_calorie_guard_fixes_water_bottle_and_preserves_alcohol() ->
         },
     }
     parsed_water = parse_openfoodfacts_product("022592007014", water_product)
+    assert parsed_water.serving_description == "499.8 g"
     assert parsed_water.nutrients_per_serving.calories == 0.0
     assert parsed_water.per_100g is not None and parsed_water.per_100g.calories == 0.0
 
@@ -1175,3 +1176,21 @@ def test_ollama_pipeline_strips_phantom_water_item_clamps_water_kcal_and_passes_
     )
     assert water_only.items == []
     assert water_only.extracted_water_ml == 500.0
+
+
+def test_ollama_pipeline_rescales_thousand_x_water_volume() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        content = MealAnalysisResponse(
+            items=[],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=499792.0,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(description="")
+
+    assert res.extracted_water_ml == 499.8

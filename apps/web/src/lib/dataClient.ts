@@ -1389,6 +1389,9 @@ export async function deleteMealEntry(entryId: string): Promise<void> {
   if (!isFirebaseConfigured()) {
     const store = loadDemoStore();
     store.entries = store.entries.filter((e) => e.id !== entryId);
+    store.waterLogs = store.waterLogs.filter(
+      (w) => !(w.entryId === entryId && w.source === "ai_extracted"),
+    );
     saveDemoStore(store);
     return;
   }
@@ -1407,6 +1410,11 @@ export async function deleteMealEntry(entryId: string): Promise<void> {
     // Proceed with document deletion even if pre-read fails
   }
   await deleteDoc(refDoc);
+  try {
+    await deleteDoc(doc(db, "users", uid, "waterLogs", `ai_${entryId}`));
+  } catch {
+    // Best-effort cleanup for AI-extracted water log
+  }
   if (photoPaths.length > 0) {
     await Promise.allSettled(photoPaths.map((p) => deleteObject(ref(storage, p))));
   }

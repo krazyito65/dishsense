@@ -261,6 +261,15 @@ def _extract_off_nutrients(
     )
 
 
+def _normalize_serving_text(text: str) -> str:
+    """Round 3+ decimal numbers so LLMs don't mistake '499.792 g' for European '499,792 g'."""
+    return re.sub(
+        r"\b(\d+\.\d{3,})\b",
+        lambda m: f"{round(float(m.group(1)), 1):.1f}",
+        text,
+    )
+
+
 def parse_openfoodfacts_product(barcode: str, product: dict[str, Any]) -> GroundedFoodCandidate:
     """Normalize an Open Food Facts v2 product dict into per-100g and per-serving nutrients.
 
@@ -317,7 +326,7 @@ def parse_openfoodfacts_product(barcode: str, product: dict[str, Any]) -> Ground
         upc=normalize_upc(clean_code),
         name=prod_name,
         brand=prod_brand,
-        serving_description=serving_desc,
+        serving_description=_normalize_serving_text(serving_desc),
         serving_grams=serving_grams,
         nutrients_per_serving=nutrients_per_serving,
         per_100g=per_100g,
@@ -335,7 +344,7 @@ def lookup_barcode_openfoodfacts(
     if len(clean) < 8:
         return None
 
-    cache_key = f"off_v3:{clean}"
+    cache_key = f"off_v4:{clean}"
     if cache is not None:
         cached = cache.get(cache_key)
         if cached is not None:
@@ -399,7 +408,7 @@ def search_openfoodfacts(
     if not cleaned:
         return []
 
-    cache_key = f"off_search_v2:{cleaned.lower()}:{page_size}"
+    cache_key = f"off_search_v3:{cleaned.lower()}:{page_size}"
     if cache is not None:
         cached = cache.get(cache_key)
         if isinstance(cached, list):

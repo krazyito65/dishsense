@@ -48,11 +48,12 @@ CRITICAL RULES:
    - Regular sugary sodas (e.g., Coca-Cola/Coke, Pepsi, Sprite) have substantial calories AND
      sugar_g (~39g sugar / 140 kcal per 12 fl oz; ~52g sugar / 187 kcal per 16 fl oz).
      Never output 0 sugar_g or 0 calories for a regular soda or sweet sauce when carbs are present.
-5. WATER INTAKE: Do NOT add plain drinking water as an entry in `items`, and NEVER create an
-   item named `extracted_water_ml`. If the user mentions plain water (e.g., "with 20 oz water"),
-   convert it to milliliters in `extracted_water_ml`. If the entry is ONLY plain water (such as a
-   bottled water barcode), set `extracted_water_ml` to the volume in mL and return `items: []`
-   (or a single 0-calorie bottled water item).
+5. WATER INTAKE: Do NOT add plain drinking water as an extra item alongside food, and NEVER
+   create an item named `extracted_water_ml`. If the user mentions plain water (e.g., "with 20 oz
+   water"), convert it to milliliters in `extracted_water_ml`. If the entry is a standalone bottled
+   water barcode with no food, include ONE 0-calorie item for the bottle (e.g., "Bottled Spring
+   Water") AND set `extracted_water_ml` to the bottle volume in mL (note: decimal dots like
+   "499.8 g" mean ~500 mL, NOT 499,800 mL).
    (Sweetened beverages like Coke, tea, juice, or shakes DO go in `items`, NOT extracted_water_ml.)
 6. Keep `notes` to at most one short sentence (or null).
    Return ONLY valid JSON matching the schema."""
@@ -312,6 +313,13 @@ class OllamaDishAnalyzer:
                     n.calories = float(round(4.0 * n.protein_g + 4.0 * n.carbs_g + 9.0 * n.fat_g))
                 cleaned_items.append(item)
             parsed.items = cleaned_items
+            # Guard against LLM misreading 3-decimal serving sizes (e.g. '499.792 g' -> 499792 mL).
+            if parsed.extracted_water_ml is not None and parsed.extracted_water_ml > 5000.0:
+                scaled = parsed.extracted_water_ml / 1000.0
+                if 50.0 <= scaled <= 5000.0:
+                    parsed.extracted_water_ml = round(scaled, 1)
+                else:
+                    parsed.extracted_water_ml = 4000.0
             return parsed
         finally:
             if owns:

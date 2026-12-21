@@ -267,6 +267,11 @@ export async function deleteMobileMealEntry(entryId: string): Promise<void> {
     // Proceed with document deletion even if pre-read fails.
   }
   await deleteDoc(refDoc);
+  try {
+    await deleteDoc(doc(db, "users", uid, "waterLogs", `ai_${entryId}`));
+  } catch {
+    // Best-effort cleanup for AI-extracted water log.
+  }
   if (photoPaths.length > 0) {
     await Promise.allSettled(photoPaths.map((p) => deleteObject(ref(storage, p))));
   }
