@@ -1459,6 +1459,81 @@ def test_ollama_pipeline_rescales_ten_x_sodium_hallucination() -> None:
     assert res.items[2].nutrients.sodium_mg == 5000.0
 
 
+def test_receipt_parser_drops_minor_sandwich_toppings_but_keeps_sides() -> None:
+    from dishsense_worker.receipt_parser import parse_meal_text
+
+    pita_text = (
+        "Chicken shawarma pita, with lettuce red onions, olives, small dallop of hummus spread"
+    )
+    pita_parsed = parse_meal_text(pita_text)
+    assert pita_parsed.dish_queries == ("Chicken shawarma pita",)
+    assert pita_parsed.cleaned_text == pita_text
+
+    burger_parsed = parse_meal_text("Cheeseburger with pickles, onions, ketchup and french fries")
+    assert burger_parsed.dish_queries == ("Cheeseburger", "french fries")
+
+    plate_parsed = parse_meal_text("Grilled chicken breast with brown rice and broccoli")
+    assert plate_parsed.dish_queries == ("Grilled chicken breast", "brown rice", "broccoli")
+
+
+def test_branded_search_drops_incomplete_off_and_unmentioned_brands() -> None:
+    from dishsense_worker.nutrition_grounding import (
+        GroundedFoodCandidate,
+        NutrientValues,
+        brand_matches_user_input,
+        is_incomplete_off_candidate,
+    )
+
+    incomplete = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="0810113451954",
+        name="Chicken Shawarma Pita",
+        brand="Mighty Meals",
+        serving_description="1 portion (298 g)",
+        nutrients_per_serving=NutrientValues(
+            calories=400.0,
+            protein_g=44.0,
+            carbs_g=26.0,
+            fat_g=13.0,
+            sodium_mg=0.0,
+            fiber_g=0.0,
+            sugar_g=0.0,
+            saturated_fat_g=0.0,
+            cholesterol_mg=0.0,
+        ),
+    )
+    complete = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="4069366077954",
+        name="Chicken Shawarma Pita",
+        brand="Ready Set Cook Aldi",
+        serving_description="1 portion (405 g)",
+        nutrients_per_serving=NutrientValues(
+            calories=679.0,
+            protein_g=38.1,
+            carbs_g=72.9,
+            fat_g=25.5,
+            sodium_mg=1900.0,
+            sugar_g=14.2,
+            saturated_fat_g=2.8,
+        ),
+    )
+    assert is_incomplete_off_candidate(incomplete) is True
+    assert is_incomplete_off_candidate(complete) is False
+
+    assert brand_matches_user_input(incomplete, "Chicken shawarma pita") is False
+    assert brand_matches_user_input(complete, "Chicken shawarma pita") is False
+
+    panda = complete.model_copy(update={"brand": "Panda Express"})
+    assert brand_matches_user_input(panda, "Panda Express orange chicken") is True
+
+    coke = complete.model_copy(update={"brand": "Coca-Cola"})
+    assert brand_matches_user_input(coke, "16oz coke") is True
+
+    brandless = complete.model_copy(update={"brand": None})
+    assert brand_matches_user_input(brandless, "Chicken shawarma pita") is True
+
+
 def test_process_single_entry_uses_two_pass_visual_grounding_for_photo_only_meal(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

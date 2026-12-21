@@ -910,7 +910,67 @@ def search_branded_foods(
         ranked.append((score, source_count, merged))
 
     ranked.sort(key=lambda t: (t[0], t[1]), reverse=True)
-    return [item for _, _, item in ranked[:limit]]
+    return [item for _, _, item in ranked if not is_incomplete_off_candidate(item)][:limit]
+
+
+_BRAND_STOP_WORDS = frozenset(
+    {
+        "foods",
+        "food",
+        "inc",
+        "llc",
+        "co",
+        "corp",
+        "company",
+        "brand",
+        "brands",
+        "usa",
+        "the",
+        "and",
+        "of",
+        "ready",
+        "set",
+        "cook",
+    }
+)
+_BRAND_ALIASES: dict[str, str] = {
+    "coke": "coca",
+    "mcd": "mcdonald",
+    "mcdonalds": "mcdonald",
+    "cfa": "chick",
+    "sbux": "starbucks",
+}
+
+
+def is_incomplete_off_candidate(candidate: GroundedFoodCandidate) -> bool:
+    """Detect crowdsourced Open Food Facts entries missing most core micronutrients."""
+    if candidate.source != "openfoodfacts":
+        return False
+    n = candidate.nutrients_per_serving
+    if n.calories < 150.0 or n.protein_g < 5.0 or n.sodium_mg != 0.0:
+        return False
+    zero_count = sum(
+        1 for val in (n.fiber_g, n.sugar_g, n.saturated_fat_g, n.cholesterol_mg) if val == 0.0
+    )
+    return zero_count >= 3
+
+
+def brand_matches_user_input(
+    candidate: GroundedFoodCandidate,
+    user_text: str,
+    restaurant: str | None = None,
+) -> bool:
+    """Keep brandless hits or brands actually mentioned by the user/restaurant."""
+    if not candidate.brand or not candidate.brand.strip():
+        return True
+    brand_tokens = {t for t in _word_tokens(candidate.brand) if t not in _BRAND_STOP_WORDS}
+    if not brand_tokens:
+        return False
+    user_tokens = set(_word_tokens(f"{user_text} {restaurant or ''}"))
+    for alias, expanded in _BRAND_ALIASES.items():
+        if alias in user_tokens:
+            user_tokens.add(expanded)
+    return bool(brand_tokens & user_tokens)
 
 
 def match_custom_foods(

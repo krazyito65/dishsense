@@ -61,6 +61,108 @@ _SIZE_TOKEN_RE = re.compile(
     r"\b\d+(?:\.\d+)?\s*(?:fl\.?\s*oz|oz|ml|l|g|lb|pc|pcs|piece|pieces)\b",
     re.IGNORECASE,
 )
+_CONTAINED_DISH_RE = re.compile(
+    r"\b(?:pita|sandwich|wrap|burger|cheeseburger|tacos?|burrito|quesadilla|bowl|sub|"
+    r"hoagie|panini|gyro|shawarma|pizza|hot\s+dog|bagel|toast|omelette?|salad)\b",
+    re.IGNORECASE,
+)
+_MINOR_TOPPING_WORDS = frozenset(
+    {
+        "lettuce",
+        "spinach",
+        "arugula",
+        "greens",
+        "onion",
+        "onions",
+        "scallion",
+        "scallions",
+        "tomato",
+        "tomatoes",
+        "olive",
+        "olives",
+        "pickle",
+        "pickles",
+        "jalapeno",
+        "jalapenos",
+        "pepper",
+        "peppers",
+        "cucumber",
+        "cucumbers",
+        "cilantro",
+        "parsley",
+        "sprouts",
+        "mushroom",
+        "mushrooms",
+        "avocado",
+        "mayo",
+        "mayonnaise",
+        "mustard",
+        "ketchup",
+        "hummus",
+        "tzatziki",
+        "tahini",
+        "ranch",
+        "dressing",
+        "sauce",
+        "salsa",
+        "guacamole",
+        "sour",
+        "cream",
+        "cheese",
+        "feta",
+        "cheddar",
+        "swiss",
+        "provolone",
+        "mozzarella",
+        "butter",
+        "spread",
+        "oil",
+        "vinegar",
+        "relish",
+        "croutons",
+        "garlic",
+        "lemon",
+        "lime",
+        "salt",
+    }
+)
+_TOPPING_QUALIFIER_WORDS = frozenset(
+    {
+        "small",
+        "little",
+        "light",
+        "extra",
+        "some",
+        "few",
+        "bit",
+        "of",
+        "a",
+        "an",
+        "dollop",
+        "dallop",
+        "dab",
+        "dash",
+        "drizzle",
+        "splash",
+        "sprinkle",
+        "shredded",
+        "sliced",
+        "diced",
+        "chopped",
+        "fresh",
+        "raw",
+        "red",
+        "green",
+        "black",
+        "kalamata",
+        "bell",
+        "topping",
+        "toppings",
+        "on",
+        "the",
+        "side",
+    }
+)
 
 _PARENT_CATEGORY_WORDS = (
     "taco",
@@ -191,6 +293,14 @@ def _is_flavor_or_single_modifier(line: str) -> bool:
     return all(tok in _FLAVOR_MODIFIER_WORDS for tok in tokens)
 
 
+def _is_minor_topping_fragment(fragment: str) -> bool:
+    words = re.findall(r"[a-z]+", fragment.lower())
+    if not words:
+        return False
+    allowed = _MINOR_TOPPING_WORDS | _TOPPING_QUALIFIER_WORDS
+    return any(w in _MINOR_TOPPING_WORDS for w in words) and all(w in allowed for w in words)
+
+
 def _split_natural_queries(raw_text: str) -> tuple[str, ...]:
     cleaned = raw_text.strip()
     if not cleaned:
@@ -198,15 +308,20 @@ def _split_natural_queries(raw_text: str) -> tuple[str, ...]:
     parts = re.split(r"(?:\r?\n|[,;]+|\s+\band\b\s+|\s+\bwith\b\s+)", cleaned, flags=re.IGNORECASE)
     queries: list[str] = []
     seen: set[str] = set()
+    has_contained_dish = False
     for part in parts:
         q = part.strip(" .,-")
         if len(q) < 2:
+            continue
+        if queries and has_contained_dish and _is_minor_topping_fragment(q):
             continue
         key = q.lower()
         if key in seen:
             continue
         seen.add(key)
         queries.append(q)
+        if _CONTAINED_DISH_RE.search(q):
+            has_contained_dish = True
         if len(queries) >= 5:
             break
     return tuple(queries)

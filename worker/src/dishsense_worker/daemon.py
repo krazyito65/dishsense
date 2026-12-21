@@ -19,6 +19,7 @@ from .idle_guard import ReadinessDecision, evaluate_worker_readiness
 from .nutrition_grounding import (
     GroundedFoodCandidate,
     NutritionCache,
+    brand_matches_user_input,
     lookup_barcode_dual,
     match_custom_foods,
     search_branded_foods,
@@ -224,12 +225,16 @@ def process_single_entry(
             for bq in branded_queries[:2]:
                 if branded_added >= 4:
                     break
-                b_hits = search_branded_foods(
-                    bq,
-                    api_key=config.usda_api_key,
-                    limit=2,
-                    cache=cache,
-                )
+                b_hits = [
+                    h
+                    for h in search_branded_foods(
+                        bq,
+                        api_key=config.usda_api_key,
+                        limit=2,
+                        cache=cache,
+                    )
+                    if brand_matches_user_input(h, prompt_description, effective_restaurant)
+                ]
                 before = len(grounded)
                 add_grounded(b_hits, cap=4 - branded_added)
                 branded_added += len(grounded) - before
