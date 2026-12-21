@@ -9,9 +9,10 @@ from typing import Any
 
 import httpx
 
+from dishsense_worker import idle_guard
 from dishsense_worker.config import WorkerConfig
 from dishsense_worker.daemon import build_entry_update_payload
-from dishsense_worker.idle_guard import GpuStatus, evaluate_worker_readiness
+from dishsense_worker.idle_guard import GpuStatus, evaluate_worker_readiness, get_gpu_status
 from dishsense_worker.nutrition_grounding import (
     NutritionCache,
     lookup_barcode_openfoodfacts,
@@ -699,3 +700,27 @@ def test_sync_extracted_water_log_is_idempotent_and_cleans_legacy_duplicates() -
     assert "ai_e-1" not in store
     assert "manual-1" in store
     assert "other-entry-ai" in store
+
+
+def test_get_gpu_status_uses_create_no_window_on_windows(monkeypatch: Any) -> None:
+    seen_kwargs: list[dict[str, Any]] = []
+
+    class FakeProc:
+        returncode = 0
+        stdout = "7, 1500, 14500\n"
+
+    def fake_run(_cmd: list[str], **kwargs: Any) -> FakeProc:
+        seen_kwargs.append(kwargs)
+        return FakeProc()
+
+    monkeypatch.setattr(idle_guard.subprocess, "run", fake_run)
+    monkeypatch.setattr(idle_guard.sys, "platform", "win32")
+    monkeypatch.setattr(idle_guard.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+
+    expected = GpuStatus(utilization_percent=7, memory_used_mib=1500, memory_free_mib=14500)
+    assert get_gpu_status() == expected
+    assert seen_kwargs[-1].get("creationflags") == 0x08000000
+
+    monkeypatch.setattr(idle_guard.sys, "platform", "linux")
+    assert get_gpu_status() == expected
+    assert "creationflags" not in seen_kwargs[-1]

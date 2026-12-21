@@ -92,18 +92,30 @@ def detect_running_games(blocklist: tuple[str, ...]) -> list[str]:
 
 def get_gpu_status() -> GpuStatus | None:
     """Query NVIDIA GPU utilization and free VRAM via nvidia-smi when available."""
+    cmd = [
+        "nvidia-smi",
+        "--query-gpu=utilization.gpu,memory.used,memory.free",
+        "--format=csv,noheader,nounits",
+    ]
     try:
-        proc = subprocess.run(
-            [
-                "nvidia-smi",
-                "--query-gpu=utilization.gpu,memory.used,memory.free",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
+        if sys.platform == "win32":
+            create_no_window = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+                creationflags=create_no_window,
+            )
+        else:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
     except OSError, subprocess.SubprocessError:
         return None
 
