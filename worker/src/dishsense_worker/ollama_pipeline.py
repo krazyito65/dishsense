@@ -65,6 +65,9 @@ CRITICAL RULES:
      `portion_description` stating the full count (e.g., "2 tacos", "3 tacos") and multiply ALL
      10 nutrient values by the total count eaten (combined total for all 2 or 3 units, NEVER a
      single unit).
+   - Keep each item's `calories` consistent with `4*protein_g + 4*carbs_g + 9*fat_g` and avoid
+     inflating carbs or sugar on standard pitas or savory grilled meats (a regular 6-7" pita has
+     ~33-38g carbs and ~1-2g sugar).
 5. WATER INTAKE: Do NOT add plain drinking water as an extra item alongside food, and NEVER
    create an item named `extracted_water_ml`. If the user mentions plain water (e.g., "with 20 oz
    water"), convert it to milliliters in `extracted_water_ml`. If the entry is a standalone bottled
@@ -87,9 +90,13 @@ CRITICAL RULES:
      - Nutrition Facts label: transcribe the exact label numbers directly (confidence >= 0.95).
      - Paper or digital receipt: extract ordered dishes and modifiers using Rule 7 while ignoring
        addresses, phone numbers, server names, tax, and totals.
-     - Plated food or drinks: cross-check against the text/receipt for tortilla type and count
-       (single vs. double, corn vs. flour), cup size, visible sides/sauces, and portion sizes.
-       Never omit visible tortillas, buns, or sides.
+     - Plated food or drinks: treat the photo as ground truth for portion size and visible
+       ingredients — cross-check against the text/receipt for tortilla type and count (single vs.
+       double, corn vs. flour), cup size, visible sides/sauces, and portion sizes. Small street
+       tacos on double mini corn tortillas with meat, onion, and cilantro and NO cheese are
+       ~200-240 kcal each (NOT 300+ kcal cheesy regular tacos); thick bakery pastries are
+       ~260-290 kcal each. Scale or adjust USDA references to match what is visibly on the plate,
+       and never omit visible tortillas, buns, or sides.
    Return ONLY valid JSON matching the schema."""
 
 
@@ -453,24 +460,54 @@ class OllamaDishAnalyzer:
                     ) from last_error
 
             assert parsed is not None
+            valid_refs: dict[str, Literal["custom", "openfoodfacts", "usda"]] = {}
+            for cand in grounded_candidates or []:
+                if not cand.source_ref:
+                    continue
+                if cand.source == "custom":
+                    valid_refs[cand.source_ref] = "custom"
+                elif cand.source == "openfoodfacts":
+                    valid_refs[cand.source_ref] = "openfoodfacts"
+                elif cand.source in {"usda", "usda_local"}:
+                    valid_refs[cand.source_ref] = "usda"
+
             # Strip phantom items like "extracted_water_ml" produced on water-only logs.
             cleaned_items: list[AnalyzedFoodItem] = []
             for item in parsed.items:
                 norm_name = re.sub(r"[^a-z0-9]+", " ", item.name.lower()).strip()
                 if norm_name in {"extracted water ml", "extracted water"}:
                     continue
+                if item.source == "ollama_estimate":
+                    item.source_ref = None
+                elif item.source_ref is not None and item.source_ref in valid_refs:
+                    item.source = valid_refs[item.source_ref]
+                else:
+                    item.source = "ollama_estimate"
+                    item.source_ref = None
+
                 n = item.nutrients
                 n.net_carbs_g = round(max(0.0, n.carbs_g - n.fiber_g), 1)
+                alcoholic = is_likely_alcoholic(item.name, item.restaurant)
+                macro_kcal = 4.0 * n.protein_g + 4.0 * n.carbs_g + 9.0 * n.fat_g
                 if (
                     n.calories > 15.0
                     and n.protein_g == 0
                     and n.carbs_g == 0
                     and n.fat_g == 0
-                    and not is_likely_alcoholic(item.name, item.restaurant)
+                    and not alcoholic
                 ):
                     n.calories = 0.0
                 elif n.calories == 0 and (n.protein_g + n.carbs_g + n.fat_g) >= 2.0:
-                    n.calories = float(round(4.0 * n.protein_g + 4.0 * n.carbs_g + 9.0 * n.fat_g))
+                    n.calories = float(round(macro_kcal))
+                elif not alcoholic and macro_kcal >= 20.0:
+                    net_macro_kcal = 4.0 * n.protein_g + 4.0 * n.net_carbs_g + 9.0 * n.fat_g
+                    min_expected = min(macro_kcal, net_macro_kcal)
+                    max_expected = macro_kcal
+                    if (
+                        n.calories > max_expected * 1.18 + 35.0
+                        or n.calories < min_expected * 0.82 - 35.0
+                    ):
+                        n.calories = float(round(macro_kcal))
                 # Guard against 10x sodium hallucinations (e.g. 780 mg emitted as 7800 mg).
                 if (
                     n.sodium_mg > 4000.0

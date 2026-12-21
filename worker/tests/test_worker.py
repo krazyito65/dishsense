@@ -1534,6 +1534,104 @@ def test_branded_search_drops_incomplete_off_and_unmentioned_brands() -> None:
     assert brand_matches_user_input(brandless, "Chicken shawarma pita") is True
 
 
+def test_ollama_pipeline_scrubs_fabricated_source_refs_and_keeps_valid_refs() -> None:
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Bistec Taco",
+                    restaurant=None,
+                    portion_description="2 tacos",
+                    source="usda",
+                    source_ref="fdc:2708515",
+                    confidence=0.8,
+                    nutrients=_req_nutrients(
+                        calories=523.0, protein_g=32.6, carbs_g=32.2, fat_g=29.2, sodium_mg=788.0
+                    ),
+                ),
+                AnalyzedFoodItem(
+                    name="Guava Pastry",
+                    restaurant=None,
+                    portion_description="2 pastries",
+                    source="usda",
+                    source_ref="https://fdc.nal.usda.gov/food-data/foods/1003879",
+                    confidence=0.6,
+                    nutrients=_req_nutrients(
+                        calories=420.0, protein_g=5.0, carbs_g=60.0, fat_g=18.0, sodium_mg=300.0
+                    ),
+                ),
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=None,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    cand = GroundedFoodCandidate(
+        source="usda_local",
+        source_ref="fdc:2708515",
+        name="Taco, corn tortilla, beef, cheese",
+        serving_description="1 small/regular = 105 g",
+        nutrients_per_serving=NutrientValues(calories=261.4, protein_g=16.3, carbs_g=16.1),
+    )
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(
+            description="2 bistec tacos and 2 guava pastries",
+            grounded_candidates=[cand],
+        )
+
+    assert res.items[0].source == "usda"
+    assert res.items[0].source_ref == "fdc:2708515"
+    assert res.items[1].source == "ollama_estimate"
+    assert res.items[1].source_ref is None
+
+
+def test_ollama_pipeline_reconciles_macro_calorie_mismatch_and_preserves_alcohol() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Al Pastor Tacos",
+                    restaurant=None,
+                    portion_description="3 tacos",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.8,
+                    nutrients=_req_nutrients(
+                        calories=941.5, protein_g=44.4, carbs_g=46.5, fat_g=43.2, sodium_mg=900.0
+                    ),
+                ),
+                AnalyzedFoodItem(
+                    name="Light Beer",
+                    restaurant=None,
+                    portion_description="12 fl oz",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.85,
+                    nutrients=_req_nutrients(
+                        calories=105.0, protein_g=1.0, carbs_g=5.0, fat_g=0.0, sodium_mg=15.0
+                    ),
+                ),
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=None,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(description="3 al pastor tacos and a light beer")
+
+    assert res.items[0].nutrients.calories == 752.0
+    assert res.items[1].nutrients.calories == 105.0
+
+
 def test_process_single_entry_uses_two_pass_visual_grounding_for_photo_only_meal(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
