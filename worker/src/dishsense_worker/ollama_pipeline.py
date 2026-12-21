@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 import httpx
 from PIL import Image
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from .nutrition_grounding import GroundedFoodCandidate, NutrientValues, is_likely_alcoholic
 
@@ -19,11 +19,17 @@ SYSTEM_PROMPT = """You are DishSense, a clinical-grade culinary nutrition analys
 
 CRITICAL RULES:
 1. WHOLE-DISH RECOGNITION: ALWAYS preserve composite dishes, restaurant entrees, sauces,
-   sandwiches, bowls, and soups as SINGLE unified culinary items.
+   sandwiches, pitas, wraps, burgers, tacos, bowls, and soups as SINGLE unified culinary items.
    - Example: "Panda Express orange chicken" -> ONE item named "Orange Chicken"
      (battered fried chicken in sweet orange glaze). NEVER split it into "orange" and "chicken".
    - Example: "chicken Alfredo" -> ONE item "Chicken Alfredo".
    - Example: "beef broccoli" -> ONE item "Beef and Broccoli".
+   - Example: "Chicken shawarma pita with lettuce, red onions, olives, small dollop of hummus"
+     -> ONE item named "Chicken Shawarma Pita" whose nutrients include the pita, chicken, and
+     all listed toppings/spreads. NEVER split minor sandwich, pita, wrap, burger, taco, or bowl
+     toppings or smears (lettuce, onions, tomatoes, olives, pickles, dollop of hummus/sauce/mayo)
+     into separate items; only list genuinely separate dishes, sides (e.g., fries, side salad),
+     or drinks as separate items.
 2. SOURCE PRIORITY & VARIANT MATCHING:
    - FIRST: Saved Custom Foods (`[custom]`) ALWAYS win over USDA, Open Food Facts, and estimates
      when they match what the user ate. Set source="custom" and confidence=1.0.
@@ -42,12 +48,17 @@ CRITICAL RULES:
      question asking which label matches the package, and put the concise `Competing label options`
      (serving, kcal, protein, sodium) as tap-friendly `options`. Use the newest `updated` entry as
      the preliminary `items` estimate.
-4. COMPLETE NUTRIENT PROFILES: Populate realistic, non-zero values for ALL 10 nutrient fields
-   whenever applicable: calories, protein_g, carbs_g, fat_g, sugar_g, fiber_g, sodium_mg,
-   net_carbs_g, saturated_fat_g, cholesterol_mg.
+4. COMPLETE NUTRIENT PROFILES & TOTAL QUANTITY MULTIPLICATION: Populate realistic, non-zero
+   values for ALL 10 nutrient fields whenever applicable: calories, protein_g, carbs_g, fat_g,
+   sugar_g, fiber_g, sodium_mg, net_carbs_g, saturated_fat_g, cholesterol_mg.
    - Regular sugary sodas (e.g., Coca-Cola/Coke, Pepsi, Sprite) have substantial calories AND
      sugar_g (~39g sugar / 140 kcal per 12 fl oz; ~52g sugar / 187 kcal per 16 fl oz).
      Never output 0 sugar_g or 0 calories for a regular soda or sweet sauce when carbs are present.
+   - TOTAL QUANTITY MULTIPLICATION: When the user eats multiple units of the same dish (e.g.,
+     "2X BISTEC", "3X Al Pastor", "2 tacos", "2 pastries"), emit ONE item with
+     `portion_description` stating the full count (e.g., "2 tacos", "3 tacos") and multiply ALL
+     10 nutrient values by the total count eaten (combined total for all 2 or 3 units, NEVER a
+     single unit).
 5. WATER INTAKE: Do NOT add plain drinking water as an extra item alongside food, and NEVER
    create an item named `extracted_water_ml`. If the user mentions plain water (e.g., "with 20 oz
    water"), convert it to milliliters in `extracted_water_ml`. If the entry is a standalone bottled
@@ -61,6 +72,8 @@ CRITICAL RULES:
      alongside its indented/counted sub-items (e.g., "2X BISTEC", "3X Al Pastor"). Drop the parent
      container header and emit the sub-items inheriting the dish type (e.g., "Bistec Tacos",
      "Al Pastor Tacos") INCLUDING tortillas, buns, or wrappers.
+   - Multiply ALL 10 nutrient values by the counted multiplier (`2X`, `3X`, etc.) so each line item
+     reflects the combined total for every unit ordered, NEVER single-unit nutrition.
    - Attach modifier lines (e.g., "w/ Everything", "Lime") onto the dish or drink they modify
      (e.g., "Lime Agua Fresca").
 8. ATTACHED PHOTOS:
@@ -138,6 +151,15 @@ class MealAnalysisResponse(BaseModel):
         if not self.items and not (self.extracted_water_ml and self.extracted_water_ml > 0):
             raise ValueError("Response must include at least one food item or extracted_water_ml.")
         return self
+
+
+def _strip_json_fences(raw: str) -> str:
+    """Strip surrounding whitespace and optional markdown ```json fences."""
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
 
 
 def encode_image_base64(image_path: Path, max_dim: int = 1280) -> str:
@@ -320,7 +342,7 @@ class OllamaDishAnalyzer:
             "format": VisualInspectionResult.model_json_schema(),
             "options": {
                 "temperature": 0.1,
-                "num_predict": 400,
+                "num_predict": 600,
             },
             "messages": [
                 {
@@ -334,7 +356,7 @@ class OllamaDishAnalyzer:
         try:
             resp = http.post(f"{self.base_url}/api/chat", json=payload)
             resp.raise_for_status()
-            raw_json = resp.json()["message"]["content"]
+            raw_json = _strip_json_fences(str(resp.json()["message"]["content"]))
             return VisualInspectionResult.model_validate(json.loads(raw_json))
         except Exception:
             return None
@@ -370,29 +392,54 @@ class OllamaDishAnalyzer:
         if valid_images:
             user_msg["images"] = [encode_image_base64(p) for p in valid_images]
 
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "stream": False,
-            "keep_alive": keep_alive,
-            "format": MealAnalysisResponse.model_json_schema(),
-            "options": {
-                "temperature": 0.1,
-                "repeat_penalty": 1.15,
-                "num_predict": 1024,
-            },
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                user_msg,
-            ],
-        }
+        attempts = (
+            {"temperature": 0.1, "repeat_penalty": 1.15, "num_predict": 3072},
+            {"temperature": 0.0, "repeat_penalty": 1.15, "num_predict": 4096},
+        )
 
         http, owns = self._http()
         try:
-            resp = http.post(f"{self.base_url}/api/chat", json=payload)
-            resp.raise_for_status()
-            body = resp.json()
-            raw_json = body["message"]["content"]
-            parsed = MealAnalysisResponse.model_validate(json.loads(raw_json))
+            parsed: MealAnalysisResponse | None = None
+            last_error: Exception | None = None
+            done_reason: str | None = None
+            eval_count: Any = None
+            raw_len = 0
+
+            for attempt_idx, options in enumerate(attempts):
+                payload: dict[str, Any] = {
+                    "model": self.model,
+                    "stream": False,
+                    "keep_alive": keep_alive,
+                    "format": MealAnalysisResponse.model_json_schema(),
+                    "options": options,
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        user_msg,
+                    ],
+                }
+                resp = http.post(f"{self.base_url}/api/chat", json=payload)
+                resp.raise_for_status()
+                body = resp.json()
+                done_reason = body.get("done_reason")
+                eval_count = body.get("eval_count")
+                raw_json = _strip_json_fences(str((body.get("message") or {}).get("content") or ""))
+                raw_len = len(raw_json)
+                if not raw_json:
+                    last_error = ValueError("Empty response content from Ollama")
+                else:
+                    try:
+                        parsed = MealAnalysisResponse.model_validate(json.loads(raw_json))
+                        break
+                    except (json.JSONDecodeError, ValidationError) as exc:
+                        last_error = exc
+                if attempt_idx == len(attempts) - 1:
+                    raise ValueError(
+                        "Ollama structured output parse failed after retry "
+                        f"(done_reason={done_reason}, eval_count={eval_count}, chars={raw_len}): "
+                        f"{last_error}"
+                    ) from last_error
+
+            assert parsed is not None
             # Strip phantom items like "extracted_water_ml" produced on water-only logs.
             cleaned_items: list[AnalyzedFoodItem] = []
             for item in parsed.items:

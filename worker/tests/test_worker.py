@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from dishsense_worker import idle_guard
 from dishsense_worker.config import WorkerConfig
@@ -256,9 +257,77 @@ def test_ollama_pipeline_sends_keep_alive_zero_and_evicts() -> None:
     assert requests_seen[0][0] == "/api/chat"
     assert requests_seen[0][1]["keep_alive"] == 0
     assert requests_seen[0][1]["options"]["repeat_penalty"] >= 1.1
-    assert requests_seen[0][1]["options"]["num_predict"] == 1024
+    assert requests_seen[0][1]["options"]["num_predict"] == 3072
     assert requests_seen[1][0] == "/api/generate"
     assert requests_seen[1][1]["keep_alive"] == 0
+
+
+def test_ollama_pipeline_retries_on_truncated_json_and_succeeds() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        calls.append(body)
+        if len(calls) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "message": {"content": '{"items": [{"name": "Chicken'},
+                    "done_reason": "length",
+                    "eval_count": 3072,
+                },
+            )
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Chicken Shawarma Pita",
+                    restaurant=None,
+                    portion_description="1 pita sandwich",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.85,
+                    nutrients=_req_nutrients(
+                        calories=520, protein_g=32, carbs_g=54, fat_g=19, sodium_mg=1050
+                    ),
+                )
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=None,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}, "done_reason": "stop"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(description="Chicken shawarma pita with lettuce and olives")
+
+    assert len(calls) == 2
+    assert calls[0]["options"]["num_predict"] == 3072
+    assert calls[1]["options"]["temperature"] == 0.0
+    assert calls[1]["options"]["num_predict"] == 4096
+    assert res.items[0].name == "Chicken Shawarma Pita"
+
+
+def test_ollama_pipeline_raises_diagnostic_error_when_retry_also_fails() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "message": {"content": '{"items": [{"name": "Truncated'},
+                "done_reason": "length",
+                "eval_count": 4096,
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        with pytest.raises(ValueError) as exc_info:
+            analyzer.analyze_meal(description="Large meal")
+
+    msg = str(exc_info.value)
+    assert "done_reason=length" in msg
+    assert "eval_count=4096" in msg
 
 
 def test_ollama_calorie_sanity_guard_recomputes_zero_kcal() -> None:
