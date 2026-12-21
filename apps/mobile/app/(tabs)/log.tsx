@@ -6,8 +6,9 @@ import {
   ExpoSpeechRecognitionModule,
   useSpeechRecognitionEvent,
 } from "expo-speech-recognition";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
+  Image,
   Modal,
   Pressable,
   ScrollView,
@@ -16,7 +17,13 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { dedupeAndMergeBarcode } from "../../src/lib/entryPayloads";
+import {
+  dedupeAndMergeBarcode,
+  mergeDictatedTranscript,
+  removeBarcode,
+  removePhotoAt,
+  updateBarcodeServings,
+} from "../../src/lib/entryPayloads";
 import { submitMobileMealEntry } from "../../src/lib/mobileClient";
 import { useMobileSession } from "../../src/lib/mobileSessionContext";
 import { useMobileTheme } from "../../src/lib/mobileThemeContext";
@@ -35,6 +42,8 @@ export default function LogMealScreen() {
   const [recording, setRecording] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [undoDictationText, setUndoDictationText] = useState<string | null>(null);
+  const dictationBaseRef = useRef("");
 
   const [cameraPerm, requestCameraPerm] = useCameraPermissions();
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -42,10 +51,31 @@ export default function LogMealScreen() {
   useSpeechRecognitionEvent("result", (event) => {
     const transcript = event.results[0]?.transcript;
     if (transcript) {
-      setText(transcript);
+      setText(mergeDictatedTranscript(dictationBaseRef.current, transcript));
     }
   });
   useSpeechRecognitionEvent("end", () => setListening(false));
+
+  const hasDraft =
+    text.trim().length > 0 ||
+    restaurant.trim().length > 0 ||
+    barcodes.length > 0 ||
+    photoUris.length > 0 ||
+    Boolean(audioUri);
+
+  const clearDraft = () => {
+    if (listening) {
+      ExpoSpeechRecognitionModule.stop();
+      setListening(false);
+    }
+    setText("");
+    setRestaurant("");
+    setBarcodes([]);
+    setPhotoUris([]);
+    setAudioUri(undefined);
+    setUndoDictationText(null);
+    setFeedback("Draft cleared.");
+  };
 
   const toggleLiveSpeech = async () => {
     if (listening) {
@@ -58,11 +88,24 @@ export default function LogMealScreen() {
       setFeedback("Microphone/speech permission denied.");
       return;
     }
+    dictationBaseRef.current = text;
+    setUndoDictationText(text);
     setListening(true);
     ExpoSpeechRecognitionModule.start({ lang: "en-US", interimResults: true });
   };
 
-  const toggleVoiceMemo = async () => {
+  const handleUndoDictation = () => {
+    if (undoDictationText === null) return;
+    if (listening) {
+      ExpoSpeechRecognitionModule.stop();
+      setListening(false);
+    }
+    setText(undoDictationText);
+    setUndoDictationText(null);
+    setFeedback("Reverted last dictation.");
+  };
+
+  const startOrKeepVoiceMemo = async () => {
     if (recording) {
       await audioRecorder.stop();
       setRecording(false);
@@ -80,6 +123,17 @@ export default function LogMealScreen() {
     await audioRecorder.prepareToRecordAsync();
     audioRecorder.record();
     setRecording(true);
+  };
+
+  const cancelVoiceMemo = async () => {
+    if (!recording) return;
+    try {
+      await audioRecorder.stop();
+    } catch {
+      // Ignore stop errors during cancel
+    }
+    setRecording(false);
+    setFeedback("Voice memo canceled.");
   };
 
   const pickPhoto = async () => {
@@ -139,6 +193,7 @@ export default function LogMealScreen() {
       setBarcodes([]);
       setPhotoUris([]);
       setAudioUri(undefined);
+      setUndoDictationText(null);
       await refresh();
       setFeedback(
         forceProcess && canForceProcess
@@ -163,11 +218,26 @@ export default function LogMealScreen() {
           { backgroundColor: colors.surface, borderColor: colors.border },
         ]}
       >
-        <View>
-          <Text style={[styles.title, { color: colors.textPrimary }]}>Log a Meal</Text>
-          <Text style={[styles.subtitle, { color: colors.textMuted }]}>
-            Describe whole dishes naturally — we keep things like orange chicken together.
-          </Text>
+        <View style={styles.headerRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.title, { color: colors.textPrimary }]}>Log a Meal</Text>
+            <Text style={[styles.subtitle, { color: colors.textMuted }]}>
+              Describe whole dishes naturally — we keep things like orange chicken together.
+            </Text>
+          </View>
+          {hasDraft && (
+            <Pressable
+              onPress={clearDraft}
+              style={[
+                styles.clearDraftBtn,
+                { borderColor: colors.border, backgroundColor: colors.surfaceMuted },
+              ]}
+            >
+              <Text style={[styles.clearDraftText, { color: colors.textSecondary }]}>
+                Clear draft
+              </Text>
+            </Pressable>
+          )}
         </View>
 
         <View
@@ -200,21 +270,36 @@ export default function LogMealScreen() {
           })}
         </View>
 
-        <TextInput
-          multiline
-          value={text}
-          onChangeText={setText}
-          placeholder='Example: "Orange chicken and half super greens with 20 oz water"'
-          placeholderTextColor={colors.textMuted}
-          style={[
-            styles.textArea,
-            {
-              backgroundColor: colors.surfaceMuted,
-              borderColor: colors.border,
-              color: colors.textPrimary,
-            },
-          ]}
-        />
+        <View style={{ gap: 6 }}>
+          <TextInput
+            multiline
+            value={text}
+            onChangeText={setText}
+            placeholder='Example: "Orange chicken and half super greens with 20 oz water"'
+            placeholderTextColor={colors.textMuted}
+            style={[
+              styles.textArea,
+              {
+                backgroundColor: colors.surfaceMuted,
+                borderColor: colors.border,
+                color: colors.textPrimary,
+              },
+            ]}
+          />
+          {undoDictationText !== null && !listening && (
+            <Pressable
+              onPress={handleUndoDictation}
+              style={[
+                styles.undoChip,
+                { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+              ]}
+            >
+              <Text style={[styles.undoChipText, { color: colors.tealText }]}>
+                Undo dictation
+              </Text>
+            </Pressable>
+          )}
+        </View>
 
         <TextInput
           value={restaurant}
@@ -244,18 +329,35 @@ export default function LogMealScreen() {
               {listening ? "Stop Dictation" : "Live Dictation"}
             </Text>
           </Pressable>
-          <Pressable
-            style={[
-              styles.toolBtn,
-              { backgroundColor: colors.surface, borderColor: colors.border },
-              recording && { backgroundColor: colors.roseSoft, borderColor: colors.roseBorder },
-            ]}
-            onPress={() => void toggleVoiceMemo()}
-          >
-            <Text style={[styles.toolBtnText, { color: recording ? colors.roseText : colors.textPrimary }]}>
-              {recording ? "Stop Memo" : "Voice Memo"}
-            </Text>
-          </Pressable>
+          {recording ? (
+            <View style={[styles.recordingRow, { width: "48%" }]}>
+              <Pressable
+                style={[
+                  styles.recordingBtn,
+                  { backgroundColor: colors.tealSoft, borderColor: colors.teal },
+                ]}
+                onPress={() => void startOrKeepVoiceMemo()}
+              >
+                <Text style={[styles.toolBtnText, { color: colors.tealText }]}>Stop &amp; Keep</Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.recordingBtn,
+                  { backgroundColor: colors.roseSoft, borderColor: colors.roseBorder },
+                ]}
+                onPress={() => void cancelVoiceMemo()}
+              >
+                <Text style={[styles.toolBtnText, { color: colors.roseText }]}>Cancel</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Pressable
+              style={[styles.toolBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              onPress={() => void startOrKeepVoiceMemo()}
+            >
+              <Text style={[styles.toolBtnText, { color: colors.textPrimary }]}>Voice Memo</Text>
+            </Pressable>
+          )}
           <Pressable
             style={[styles.toolBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
             onPress={() => void openBarcodeScanner()}
@@ -269,11 +371,14 @@ export default function LogMealScreen() {
             onPress={() => void pickPhoto()}
           >
             <Text style={[styles.toolBtnText, { color: colors.textPrimary }]}>
-              Take Photo ({photoUris.length})
+              Take Photo ({photoUris.length}/4)
             </Text>
           </Pressable>
           <Pressable
-            style={[styles.toolBtn, { width: "100%", backgroundColor: colors.surface, borderColor: colors.border }]}
+            style={[
+              styles.toolBtn,
+              { width: "100%", backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
             onPress={() => void pickGalleryPhoto()}
           >
             <Text style={[styles.toolBtnText, { color: colors.textPrimary }]}>
@@ -282,23 +387,106 @@ export default function LogMealScreen() {
           </Pressable>
         </View>
 
+        {photoUris.length > 0 && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.thumbRow}
+          >
+            {photoUris.map((uri, idx) => (
+              <View key={`${uri}-${idx}`} style={styles.thumbWrap}>
+                <Image source={{ uri }} style={[styles.thumbImg, { borderColor: colors.border }]} />
+                <Pressable
+                  accessibilityLabel={`Remove photo ${idx + 1}`}
+                  onPress={() => setPhotoUris((prev) => removePhotoAt(prev, idx))}
+                  style={[styles.thumbRemove, { backgroundColor: colors.roseText }]}
+                >
+                  <Text style={styles.thumbRemoveText}>×</Text>
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
+        )}
+
         {barcodes.length > 0 && (
           <View style={[styles.metaBox, { backgroundColor: colors.skySoft }]}>
             {barcodes.map((bc) => (
-              <Text key={bc.code} style={[styles.metaText, { color: colors.skyText }]}>
-                Barcode {bc.code} × {bc.servings} serving(s)
-              </Text>
+              <View key={bc.code} style={styles.barcodeRow}>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.metaText, { color: colors.skyText, flex: 1 }]}
+                >
+                  {bc.code} × {bc.servings}
+                </Text>
+                <View style={styles.stepperRow}>
+                  <Pressable
+                    accessibilityLabel={`Decrease servings for ${bc.code}`}
+                    onPress={() => setBarcodes((prev) => updateBarcodeServings(prev, bc.code, -1))}
+                    style={[
+                      styles.stepBtn,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                  >
+                    <Text style={[styles.stepBtnText, { color: colors.textPrimary }]}>−</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel={`Increase servings for ${bc.code}`}
+                    onPress={() => setBarcodes((prev) => updateBarcodeServings(prev, bc.code, 1))}
+                    style={[
+                      styles.stepBtn,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                  >
+                    <Text style={[styles.stepBtnText, { color: colors.textPrimary }]}>+</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel={`Remove barcode ${bc.code}`}
+                    onPress={() => setBarcodes((prev) => removeBarcode(prev, bc.code))}
+                    style={[
+                      styles.stepBtn,
+                      { backgroundColor: colors.roseSoft, borderColor: colors.roseBorder },
+                    ]}
+                  >
+                    <Text style={[styles.stepBtnText, { color: colors.roseText }]}>×</Text>
+                  </Pressable>
+                </View>
+              </View>
             ))}
           </View>
         )}
+
         {audioUri && (
-          <Text style={[styles.metaText, { color: colors.skyText }]}>
-            Voice memo ready for upload
-          </Text>
+          <View
+            style={[
+              styles.audioChip,
+              { backgroundColor: colors.skySoft, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.metaText, { color: colors.skyText, flex: 1 }]}>
+              Voice memo ready for upload
+            </Text>
+            <Pressable
+              onPress={() => {
+                setAudioUri(undefined);
+                setFeedback("Voice memo discarded.");
+              }}
+              style={[
+                styles.discardBtn,
+                { backgroundColor: colors.roseSoft, borderColor: colors.roseBorder },
+              ]}
+            >
+              <Text style={[styles.discardBtnText, { color: colors.roseText }]}>Discard ×</Text>
+            </Pressable>
+          </View>
         )}
 
         {!canForceProcess && (
-          <Text style={[styles.idleNote, { color: colors.textMuted, backgroundColor: colors.surfaceMuted }]}>
+          <Text
+            style={[
+              styles.idleNote,
+              { color: colors.textMuted, backgroundColor: colors.surfaceMuted },
+            ]}
+          >
             Your meal will be analyzed automatically next time the PC is idle.
           </Text>
         )}
@@ -373,6 +561,14 @@ const styles = StyleSheet.create({
     padding: 18,
     gap: 14,
   },
+  headerRow: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  clearDraftBtn: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  clearDraftText: { fontSize: 11, fontWeight: "600" },
   title: { fontSize: 22, fontWeight: "700" },
   subtitle: { fontSize: 12, marginTop: 2, lineHeight: 17 },
   slotRow: {
@@ -399,6 +595,14 @@ const styles = StyleSheet.create({
     fontSize: 14,
     textAlignVertical: "top",
   },
+  undoChip: {
+    alignSelf: "flex-start",
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  undoChipText: { fontSize: 11, fontWeight: "600" },
   input: {
     borderRadius: 14,
     borderWidth: 1,
@@ -414,8 +618,57 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     alignItems: "center",
   },
+  recordingRow: { flexDirection: "row", gap: 6 },
+  recordingBtn: {
+    flex: 1,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingVertical: 12,
+    alignItems: "center",
+  },
   toolBtnText: { fontSize: 12, fontWeight: "600" },
-  metaBox: { padding: 10, borderRadius: 12, gap: 4 },
+  thumbRow: { gap: 10, paddingVertical: 2 },
+  thumbWrap: { position: "relative" },
+  thumbImg: { width: 72, height: 72, borderRadius: 12, borderWidth: 1 },
+  thumbRemove: {
+    position: "absolute",
+    top: -6,
+    right: -6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  thumbRemoveText: { color: "#FFFFFF", fontWeight: "700", fontSize: 14, lineHeight: 16 },
+  metaBox: { padding: 10, borderRadius: 12, gap: 8 },
+  barcodeRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  stepperRow: { flexDirection: "row", gap: 6 },
+  stepBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stepBtnText: { fontSize: 15, fontWeight: "700" },
+  audioChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  discardBtn: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  discardBtnText: { fontSize: 11, fontWeight: "700" },
   metaText: { fontSize: 12, fontWeight: "500" },
   idleNote: { fontSize: 11, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12 },
   feedbackBox: { borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9 },

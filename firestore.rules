@@ -68,11 +68,22 @@ service cloud.firestore {
         allow delete: if isApprovedAccount(uid);
       }
 
+      match /customFoods/{foodId} {
+        allow read: if isApprovedAccount(uid);
+        allow create, update: if isApprovedAccount(uid)
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && isUtcIsoString(request.resource.data.createdAtUtc)
+          && isUtcIsoString(request.resource.data.updatedAtUtc);
+        allow delete: if isApprovedAccount(uid);
+      }
+
       match /{subcollection}/{docId} {
         allow read, write: if isApprovedAccount(uid)
           && subcollection != 'entries'
           && subcollection != 'waterLogs'
-          && subcollection != 'shareLinks';
+          && subcollection != 'shareLinks'
+          && subcollection != 'customFoods';
       }
     }
 

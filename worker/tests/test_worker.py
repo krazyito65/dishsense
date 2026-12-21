@@ -724,3 +724,342 @@ def test_get_gpu_status_uses_create_no_window_on_windows(monkeypatch: Any) -> No
     monkeypatch.setattr(idle_guard.sys, "platform", "linux")
     assert get_gpu_status() == expected
     assert "creationflags" not in seen_kwargs[-1]
+
+
+def test_normalize_upc_and_custom_food_matching() -> None:
+    from dishsense_worker.nutrition_grounding import match_custom_foods, normalize_upc
+
+    assert normalize_upc("00829696000541") == "829696000541"
+    assert normalize_upc("0829696-000541") == "829696000541"
+    assert normalize_upc("123") is None
+
+    custom_foods = [
+        {
+            "id": "cf-shake",
+            "name": "Morning Protein Shake",
+            "brand": "House",
+            "barcode": "001234567890",
+            "servingDescription": "1 bottle (325 mL)",
+            "servingGrams": 325,
+            "nutrients": {"calories": 160, "protein_g": 30, "sodium_mg": 240},
+            "updatedAtUtc": "2026-12-20T00:00:00.000Z",
+        },
+        {
+            "id": "cf-oatmeal",
+            "name": "Protein Oatmeal",
+            "servingDescription": "1 packet",
+            "nutrients": {"calories": 220, "protein_g": 12, "carbs_g": 34},
+            "updatedAtUtc": "2026-12-19T00:00:00.000Z",
+        },
+    ]
+
+    by_barcode = match_custom_foods("shake", ["01234567890"], custom_foods)
+    assert len(by_barcode) == 1
+    assert by_barcode[0].source == "custom"
+    assert by_barcode[0].source_ref == "cf-shake"
+
+    by_words = match_custom_foods("Had protein oatmeal for breakfast", [], custom_foods)
+    assert len(by_words) == 1
+    assert by_words[0].source_ref == "cf-oatmeal"
+
+
+def test_search_openfoodfacts_retries_5xx_word_fallback_kj_and_zero_kcal(
+    tmp_path: Path,
+) -> None:
+    from dishsense_worker.nutrition_grounding import search_openfoodfacts
+
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = request.url.params.get("search_terms", "")
+        calls.append(q)
+        if len(calls) == 1:
+            return httpx.Response(503, json={})
+        if q == "Brand Diet Soda Extra":
+            return httpx.Response(200, json={"products": []})
+        return httpx.Response(
+            200,
+            json={
+                "products": [
+                    {
+                        "code": "001122334455",
+                        "product_name": "Diet Soda",
+                        "brands": "Brand",
+                        "serving_quantity": 355,
+                        "serving_size": "1 can (355 mL)",
+                        "last_modified_t": 1734652800,
+                        "nutriments": {
+                            "energy-kcal_100g": 0,
+                            "sodium_100g": 0.012,
+                        },
+                    },
+                    {
+                        "code": "009988776655",
+                        "product_name": "Energy Bar",
+                        "brands": "Brand",
+                        "serving_quantity": 50,
+                        "nutriments": {
+                            "energy_100g": 1673.6,  # 400 kcal per 100g -> 200 per 50g
+                            "proteins_100g": 20,
+                        },
+                    },
+                    {
+                        "code": "000000001111",
+                        "product_name": "Incomplete Stub",
+                        "nutriments": {"proteins_100g": 5},
+                    },
+                ]
+            },
+        )
+
+    cache = NutritionCache(tmp_path / "off_search.sqlite")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        hits = search_openfoodfacts(
+            "Brand Diet Soda Extra",
+            cache=cache,
+            client=client,
+            retry_delays=(0.0, 0.0),
+        )
+
+    assert calls == [
+        "Brand Diet Soda Extra",
+        "Brand Diet Soda Extra",
+        "Brand Diet Soda",
+    ]
+    assert len(hits) == 2
+    assert hits[0].name == "Diet Soda"
+    assert hits[0].nutrients_per_serving.calories == 0.0
+    assert hits[0].nutrients_per_serving.sodium_mg == 42.6
+    assert hits[1].name == "Energy Bar"
+    assert hits[1].nutrients_per_serving.calories == 200.0
+    assert hits[1].nutrients_per_serving.protein_g == 10.0
+
+
+def test_branded_lookup_crosschecks_upc_isolates_errors_and_flags_conflicts(
+    tmp_path: Path,
+) -> None:
+    from dishsense_worker.nutrition_grounding import search_branded_foods
+
+    off_barcode_calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "world.openfoodfacts.org/cgi/search.pl" in str(request.url):
+            # Simulate OFF search outage; USDA should still succeed and cross-check UPC.
+            return httpx.Response(500, json={})
+        if "world.openfoodfacts.org/api/v2/product/" in str(request.url):
+            off_barcode_calls.append(request.url.path)
+            return httpx.Response(
+                200,
+                json={
+                    "status": 1,
+                    "product": {
+                        "product_name": "Albacore Tuna No Salt Added",
+                        "brands": "Wild Planet",
+                        "serving_size": "1 can (142 g)",
+                        "serving_quantity": 142,
+                        "last_modified_t": 1766188800,
+                        "nutriments": {
+                            "energy-kcal_100g": 120,
+                            "proteins_100g": 26,
+                            "sodium_100g": 0.063,  # ~63 mg/100g -> ~90 mg/can
+                        },
+                    },
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "foods": [
+                    {
+                        "fdcId": 55501,
+                        "gtinUpc": "829696000541",
+                        "description": "Wild Planet Albacore Tuna No Salt Added",
+                        "brandOwner": "Wild Planet",
+                        "servingSize": 85,
+                        "servingSizeUnit": "g",
+                        "householdServingFullText": "3 oz",
+                        "modifiedDate": "2020-05-01",
+                        "foodNutrients": [
+                            {"nutrientNumber": "208", "value": 120, "unitName": "KCAL"},
+                            {"nutrientNumber": "203", "value": 26, "unitName": "G"},
+                            {"nutrientNumber": "307", "value": 100, "unitName": "MG"},
+                        ],
+                    }
+                ]
+            },
+        )
+
+    cache = NutritionCache(tmp_path / "branded.sqlite")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        hits = search_branded_foods(
+            "Wild Planet albacore tuna no salt added",
+            api_key="test-key",
+            cache=cache,
+            client=client,
+            retry_delays=(0.0, 0.0),
+        )
+
+    assert len(off_barcode_calls) == 1
+    assert len(hits) == 1
+    merged = hits[0]
+    assert merged.upc == "829696000541"
+    assert merged.source == "openfoodfacts"  # newer updated date wins primary slot
+    assert any("sodium/100g differs" in c for c in merged.conflicts)
+    assert any("serving size differs" in c for c in merged.conflicts)
+    assert len(merged.competing_options) == 2
+
+
+def test_build_usda_sqlite_and_local_fts5_search(tmp_path: Path) -> None:
+    import importlib.util
+    import io
+    import zipfile
+
+    from dishsense_worker.usda_local import search_local_usda
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "build_usda_db.py"
+    spec = importlib.util.spec_from_file_location("build_usda_db", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def make_zip(path: Path, files: dict[str, str]) -> Path:
+        with zipfile.ZipFile(path, "w") as zf:
+            for name, content in files.items():
+                zf.writestr(name, io.BytesIO(content.encode("utf-8")).getvalue())
+        return path
+
+    fndds_zip = make_zip(
+        tmp_path / "fndds.zip",
+        {
+            "nutrient.csv": (
+                "id,nutrient_nbr,unit_name\n"
+                "1008,208,KCAL\n"
+                "1062,268,kJ\n"
+                "1003,203,G\n"
+                "1004,204,G\n"
+                "1005,205,G\n"
+                "1079,291,G\n"
+                "2000,269,G\n"
+                "1093,307,MG\n"
+            ),
+            "food.csv": (
+                "fdc_id,data_type,description,food_category_id\n"
+                "101,survey_fndds_food,Chicken burrito,1\n"
+            ),
+            "food_nutrient.csv": (
+                "fdc_id,nutrient_id,amount\n"
+                "101,268,900\n"
+                "101,208,215\n"
+                "101,203,12\n"
+                "101,204,8\n"
+                "101,205,24\n"
+                "101,291,3\n"
+                "101,269,2\n"
+                "101,307,480\n"
+            ),
+            "food_portion.csv": (
+                "fdc_id,amount,measure_unit_id,portion_description,modifier,gram_weight\n"
+                "101,1,9999,1 large burrito,,280\n"
+                "101,1,9999,Quantity not specified,,100\n"
+            ),
+        },
+    )
+    sr_zip = make_zip(
+        tmp_path / "sr.zip",
+        {
+            "nutrient.csv": "id,nutrient_nbr,unit_name\n1008,208,KCAL\n1003,203,G\n",
+            "food.csv": (
+                "fdc_id,data_type,description,food_category_id\n"
+                "202,sr_legacy_food,Chicken burrito frozen,1\n"
+            ),
+            "food_nutrient.csv": "fdc_id,nutrient_id,amount\n202,1008,200\n202,1003,10\n",
+            "food_portion.csv": (
+                "fdc_id,amount,measure_unit_id,portion_description,modifier,gram_weight\n"
+                "202,1,9999,,burrito,150\n"
+            ),
+        },
+    )
+
+    out_db = tmp_path / "usda.db"
+    counts = mod.build_usda_sqlite({"fndds": fndds_zip, "sr": sr_zip}, out_db)
+    assert counts["total_foods"] == 2
+    assert counts["total_portions"] == 2
+
+    hits = search_local_usda("chicken burrito", out_db, limit=5)
+    assert len(hits) == 2
+    # FNDDS dish bias puts the prepared FNDDS dish first
+    assert hits[0].source == "usda_local"
+    assert hits[0].source_ref == "fdc:101"
+    assert hits[0].portions == ["1 large burrito = 280 g"]
+    assert hits[0].nutrients_per_serving.calories == 602.0
+    assert hits[0].nutrients_per_serving.protein_g == 33.6
+    assert hits[0].nutrients_per_serving.sodium_mg == 1344.0
+
+
+def test_process_single_entry_injects_custom_foods_and_conflicts(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from dishsense_worker import daemon
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+
+    captured_candidates: list[GroundedFoodCandidate] = []
+
+    class FakeAnalyzer:
+        def analyze_meal(self, **kwargs: Any) -> MealAnalysisResponse:
+            captured_candidates.extend(kwargs.get("grounded_candidates") or [])
+            return MealAnalysisResponse(
+                items=[
+                    AnalyzedFoodItem(
+                        name="My Protein Shake",
+                        restaurant=None,
+                        portion_description="1 bottle",
+                        source="custom",
+                        source_ref="cf-1",
+                        confidence=1.0,
+                        nutrients=_req_nutrients(calories=160, protein_g=30, sodium_mg=240),
+                    )
+                ],
+                needs_clarification=False,
+                clarifications=[],
+                extracted_water_ml=None,
+                notes=None,
+            )
+
+    monkeypatch.setattr(daemon, "lookup_barcode_dual", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        daemon,
+        "search_branded_foods",
+        lambda *_a, **_k: [
+            GroundedFoodCandidate(
+                source="openfoodfacts",
+                source_ref="111",
+                name="Sample Shake",
+                serving_description="1 bottle",
+                nutrients_per_serving=NutrientValues(calories=170, protein_g=28, sodium_mg=280),
+                conflicts=["sodium/100g differs (50 vs 90mg)"],
+                competing_options=["[openfoodfacts] 1 bottle: 170 kcal, 28g P, 280mg Na"],
+            )
+        ],
+    )
+    monkeypatch.setattr(daemon, "search_local_usda", lambda *_a, **_k: [])
+
+    cfg = WorkerConfig(usda_local_db_path=str(tmp_path / "missing.db"))
+    cache = NutritionCache(tmp_path / "cache.sqlite")
+    custom_foods = [
+        {
+            "id": "cf-1",
+            "name": "My Protein Shake",
+            "servingDescription": "1 bottle",
+            "nutrients": {"calories": 160, "protein_g": 30, "sodium_mg": 240},
+        }
+    ]
+    update, _ = daemon.process_single_entry(
+        {"rawInput": {"text": "my protein shake", "barcodes": [], "photoPaths": []}},
+        config=cfg,
+        analyzer=FakeAnalyzer(),  # type: ignore[arg-type]
+        cache=cache,
+        custom_foods=custom_foods,
+    )
+    assert update["items"][0]["source"] == "custom"
+    assert captured_candidates[0].source == "custom"
+    assert captured_candidates[1].conflicts == ["sodium/100g differs (50 vs 90mg)"]

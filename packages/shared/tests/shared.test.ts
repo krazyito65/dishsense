@@ -7,7 +7,10 @@ import {
   CLINICAL_REPORT_DISCLAIMER_TEXT,
   comparePeriods,
   computeNetCarbs,
+  computePeriodInsights,
+  countCalendarDaysInclusive,
   CURRENT_DISCLAIMER_VERSION,
+  CustomFoodSchema,
   DISCLAIMER_SECTIONS,
   emptyNutrientProfile,
   EnrollmentConfigSchema,
@@ -15,21 +18,29 @@ import {
   evaluateGoalProgress,
   exportDailySummaryCsv,
   exportItemizedLogsCsv,
+  feetInchesToCm,
   flOzToMl,
   FoodEntrySchema,
   generateShareToken,
   getLocalDayKey,
+  getLocalHour,
   GOAL_PRESETS,
+  GoalHistoryEntrySchema,
   hasAcceptedCurrentDisclaimer,
   hashShareToken,
   isUtcIso,
+  isWeekendDayKey,
+  lbToKg,
   mlToFlOz,
   PreApprovedInviteSchema,
+  resolveGoalsForDay,
   saltGramsToSodiumMg,
   SHARE_TOKEN_HASH_REGEX,
   shiftDayKey,
   sodiumMgToSaltGrams,
   stripUndefined,
+  suggestTargetsMifflinStJeor,
+  upsertGoalHistory,
   UtcIsoSchema,
   type FoodEntry,
   type WaterLog,
@@ -281,5 +292,211 @@ describe("Medical, Non-HIPAA & Security Disclaimer Metadata", () => {
     expect("restaurant" in cleaned.rawInput).toBe(false);
     expect("audioPath" in cleaned.rawInput).toBe(false);
     expect("expiresAtUtc" in cleaned).toBe(false);
+  });
+});
+
+describe("Custom Foods, Goal History, Target Calculator & Period Insights", () => {
+  it("validates CustomFoodSchema, custom item source, and GoalHistoryEntrySchema", () => {
+    const custom = CustomFoodSchema.parse({
+      id: "cf-1",
+      name: "My Protein Shake",
+      brand: "House Brand",
+      servingDescription: "1 bottle",
+      servingGrams: 325,
+      barcode: "001234567890",
+      nutrients: { ...emptyNutrientProfile(), calories: 160, protein_g: 30, sodium_mg: 240 },
+      note: "Exact label from bottle",
+      createdAtUtc: "2026-12-20T00:00:00.000Z",
+      updatedAtUtc: "2026-12-20T00:00:00.000Z",
+    });
+    expect(custom.servingGrams).toBe(325);
+
+    const entry = FoodEntrySchema.parse(
+      makeEntry({
+        items: [
+          {
+            id: "i-custom",
+            name: "My Protein Shake",
+            portionDescription: "1 bottle",
+            source: "custom",
+            sourceRef: "cf-1",
+            confidence: 1,
+            nutrients: custom.nutrients,
+          },
+        ],
+      }),
+    );
+    expect(entry.items[0]?.source).toBe("custom");
+
+    const hist = GoalHistoryEntrySchema.parse({
+      effectiveFromDay: "2026-12-15",
+      goals: { protein_g: { mode: "min_goal", target: 120 } },
+      updatedAtUtc: "2026-12-15T12:00:00.000Z",
+    });
+    expect(hist.effectiveFromDay).toBe("2026-12-15");
+  });
+
+  it("handles local hour, weekend detection, and inclusive calendar day counts", () => {
+    // 2026-12-20T03:30:00Z = 2026-12-19 21:30 America/Chicago (Saturday)
+    expect(getLocalHour("2026-12-20T03:30:00.000Z", "America/Chicago")).toBe(21);
+    expect(getLocalHour("2026-12-20T06:00:00.000Z", "America/Chicago")).toBe(0);
+    expect(isWeekendDayKey("2026-12-19")).toBe(true); // Saturday
+    expect(isWeekendDayKey("2026-12-20")).toBe(true); // Sunday
+    expect(isWeekendDayKey("2026-12-21")).toBe(false); // Monday
+    expect(countCalendarDaysInclusive("2026-12-15", "2026-12-21")).toBe(7);
+    expect(countCalendarDaysInclusive("2026-12-21", "2026-12-15")).toBe(0);
+  });
+
+  it("resolves effective-dated goals and seeds baseline history when goals change", () => {
+    const oldGoals = { protein_g: { mode: "min_goal" as const, target: 80 } };
+    const newGoals = { protein_g: { mode: "min_goal" as const, target: 120 } };
+
+    const history = upsertGoalHistory({
+      existingHistory: [],
+      previousGoals: oldGoals,
+      profileCreatedDay: "2026-12-01",
+      effectiveFromDay: "2026-12-15",
+      nextGoals: newGoals,
+      nowUtc: "2026-12-15T12:00:00.000Z",
+    });
+    expect(history).toHaveLength(2);
+    expect(history[0]?.effectiveFromDay).toBe("2026-12-01");
+    expect(resolveGoalsForDay("2026-12-10", newGoals, history).protein_g?.target).toBe(80);
+    expect(resolveGoalsForDay("2026-12-15", newGoals, history).protein_g?.target).toBe(120);
+    expect(resolveGoalsForDay("2026-12-20", newGoals, history).protein_g?.target).toBe(120);
+  });
+
+  it("computes ephemeral Mifflin-St Jeor target suggestions with clinical floor caution", () => {
+    expect(lbToKg(180)).toBeCloseTo(81.65, 2);
+    expect(feetInchesToCm(5, 10)).toBeCloseTo(177.8, 1);
+
+    const standard = suggestTargetsMifflinStJeor({
+      sex: "male",
+      ageYears: 35,
+      heightCm: 178,
+      weightKg: 82,
+      activity: "moderate",
+      goalRateLbPerWeek: -1,
+    });
+    expect(standard.belowClinicalFloor).toBe(false);
+    expect(standard.calories).toBeGreaterThan(2000);
+    expect(standard.protein_g).toBe(131);
+    expect(standard.fiber_g).toBe(30);
+    expect(standard.sodium_mg).toBe(2300);
+
+    const low = suggestTargetsMifflinStJeor({
+      sex: "female",
+      ageYears: 40,
+      heightCm: 160,
+      weightKg: 55,
+      activity: "sedentary",
+      goalRateLbPerWeek: -2,
+    });
+    expect(low.belowClinicalFloor).toBe(true);
+    expect(low.clinicalFloorKcal).toBe(1200);
+    expect(low.cautionMessage).toContain("physician");
+  });
+
+  it("excludes water-only days from nutrient averages/adherence and builds period insights", () => {
+    const friLunch = makeEntry({
+      id: "e-fri",
+      loggedAtUtc: "2026-12-18T18:00:00.000Z", // Fri 12:00 CST
+      createdAtUtc: "2026-12-18T18:00:00.000Z",
+      mealSlot: "lunch",
+      items: [
+        {
+          id: "i-1",
+          name: "Chicken Bowl",
+          portionDescription: "1 bowl",
+          source: "usda",
+          confidence: 0.9,
+          nutrients: { ...emptyNutrientProfile(), calories: 600, protein_g: 50 },
+        },
+      ],
+      totals: { ...emptyNutrientProfile(), calories: 600, protein_g: 50 },
+    });
+    const satLate = makeEntry({
+      id: "e-sat",
+      loggedAtUtc: "2026-12-20T03:30:00.000Z", // Sat 21:30 CST (late-night!)
+      createdAtUtc: "2026-12-20T03:30:00.000Z",
+      mealSlot: "dinner",
+      items: [
+        {
+          id: "i-2",
+          name: "chicken bowl",
+          portionDescription: "1 bowl",
+          source: "ollama_estimate",
+          confidence: 0.4,
+          nutrients: { ...emptyNutrientProfile(), calories: 400, protein_g: 25 },
+        },
+      ],
+      totals: { ...emptyNutrientProfile(), calories: 400, protein_g: 25 },
+    });
+    const sunWaterOnly: WaterLog = {
+      id: "w-sun",
+      loggedAtUtc: "2026-12-20T18:00:00.000Z", // Sun 12:00 CST (water only, no meals!)
+      amountMl: 1000,
+      source: "quick_add",
+    };
+
+    const days = aggregateByLocalDay(
+      [friLunch, satLate],
+      [sunWaterOnly],
+      "America/Chicago",
+      "2026-12-15",
+      "2026-12-21",
+    );
+    expect(days).toHaveLength(3);
+
+    const history = [
+      {
+        effectiveFromDay: "2026-12-15",
+        goals: { protein_g: { mode: "min_goal" as const, target: 40 } },
+        updatedAtUtc: "2026-12-15T00:00:00.000Z",
+      },
+      {
+        effectiveFromDay: "2026-12-19",
+        goals: { protein_g: { mode: "min_goal" as const, target: 40 } },
+        updatedAtUtc: "2026-12-19T00:00:00.000Z",
+      },
+    ];
+    const cmp = comparePeriods(
+      days,
+      [],
+      { protein_g: { mode: "min_goal", target: 100 }, water_ml: { mode: "min_goal", target: 800 } },
+      history,
+    );
+    // Nutrient average ignores Sun water-only day: (50 + 25) / 2 = 37.5
+    expect(cmp.metrics.protein_g.periodAAvg).toBe(37.5);
+    expect(cmp.metrics.protein_g.periodACompliantDays).toBe(1);
+    expect(cmp.metrics.protein_g.periodAEligibleDays).toBe(2);
+    expect(cmp.metrics.protein_g.periodACompliancePct).toBe(50);
+
+    const insights = computePeriodInsights({
+      entries: [friLunch, satLate],
+      periodADays: days,
+      timeZone: "America/Chicago",
+      fromDay: "2026-12-15",
+      toDay: "2026-12-21",
+    });
+    expect(insights.totalCalendarDays).toBe(7);
+    expect(insights.foodLoggedDays).toBe(2);
+    expect(insights.weekdayVsWeekend.weekdayCount).toBe(1);
+    expect(insights.weekdayVsWeekend.weekendCount).toBe(1);
+    expect(insights.weekdayVsWeekend.metrics.calories.weekdayAvg).toBe(600);
+    expect(insights.weekdayVsWeekend.metrics.calories.weekendAvg).toBe(400);
+    expect(insights.lateNight.entryCount).toBe(1);
+    expect(insights.lateNight.calorieSharePct).toBe(40);
+    expect(insights.topFoods[0]).toEqual({
+      name: "Chicken Bowl",
+      count: 2,
+      totalCalories: 1000,
+      totalProteinG: 75,
+      avgCalories: 500,
+    });
+    expect(insights.confidenceSummary.high.count).toBe(1);
+    expect(insights.confidenceSummary.low.count).toBe(1);
+    expect(insights.confidenceSummary.lowConfidenceWarning).toBe(true);
+    expect(insights.confidenceSummary.lowCoverageWarning).toBe(true);
   });
 });

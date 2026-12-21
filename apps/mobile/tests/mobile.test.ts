@@ -8,7 +8,11 @@ import {
   buildQueuedMealPayload,
   dedupeAndMergeBarcode,
   MAX_MOBILE_PHOTO_WIDTH,
+  mergeDictatedTranscript,
   MOBILE_PHOTO_JPEG_QUALITY,
+  removeBarcode,
+  removePhotoAt,
+  updateBarcodeServings,
 } from "../src/lib/entryPayloads.js";
 import {
   canForceProcessMeal,
@@ -130,5 +134,27 @@ describe("Mobile Payload & Media Helpers", () => {
     expect(() =>
       parseMobileAuthCallbackUrl("dishsense://auth-callback#state=s-42", "s-42"),
     ).toThrow("valid Google token");
+  });
+
+  it("supports pre-submit undo/remove draft helpers for photos, barcodes, and dictation", () => {
+    let barcodes = dedupeAndMergeBarcode([], "001234567890", "upc_a");
+    barcodes = updateBarcodeServings(barcodes, "001234567890", 2);
+    expect(barcodes[0]?.servings).toBe(3);
+    barcodes = updateBarcodeServings(barcodes, "001234567890", -3);
+    expect(barcodes).toEqual([]);
+
+    const twoBarcodes = [
+      { code: "111", servings: 1 },
+      { code: "222", servings: 2 },
+    ];
+    expect(removeBarcode(twoBarcodes, "111")).toEqual([{ code: "222", servings: 2 }]);
+
+    expect(removePhotoAt(["a.jpg", "b.jpg", "c.jpg"], 1)).toEqual(["a.jpg", "c.jpg"]);
+
+    expect(mergeDictatedTranscript("", "orange chicken")).toBe("orange chicken");
+    expect(mergeDictatedTranscript("Had a Coke and", "orange chicken")).toBe(
+      "Had a Coke and orange chicken",
+    );
+    expect(mergeDictatedTranscript("Already typed", "   ")).toBe("Already typed");
   });
 });

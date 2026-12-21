@@ -23,26 +23,32 @@ CRITICAL RULES:
      (battered fried chicken in sweet orange glaze). NEVER split it into "orange" and "chicken".
    - Example: "chicken Alfredo" -> ONE item "Chicken Alfredo".
    - Example: "beef broccoli" -> ONE item "Beef and Broccoli".
-2. COMPLETE NUTRIENT PROFILES: Populate realistic, non-zero values for ALL 10 nutrient fields
+2. SOURCE PRIORITY & VARIANT MATCHING:
+   - FIRST: Saved Custom Foods (`[custom]`) ALWAYS win over USDA, Open Food Facts, and estimates
+     when they match what the user ate. Set source="custom" and confidence=1.0.
+   - SECOND: Named brands, restaurant chains, or scanned barcodes use branded `[openfoodfacts]` or
+     `[usda]` references. NEVER substitute generic `[usda_local]` entries for a named branded
+     product unless branded lookup returned no matching product.
+   - THIRD: Generic or homemade dishes use `[usda_local]` references and their listed household
+     portions (set source="usda" for `[usda_local]` items in the JSON output).
+   - Respect variant qualifiers strictly (e.g., "no salt added", "diet", "zero", "light",
+     "in olive oil"). Never copy a 0-calorie Diet/Zero entry for a regular soda.
+   - If no reference matches, set source="ollama_estimate" and source_ref=null.
+3. LABEL CONFLICTS -> CLARIFYING QUESTION:
+   - If a chosen branded/barcode reference lists `CONFLICTS` and the user has NOT already answered
+     a clarification question, do NOT guess silently: set `needs_clarification=true`, ask one short
+     question asking which label matches the package, and put the concise `Competing label options`
+     (serving, kcal, protein, sodium) as tap-friendly `options`. Use the newest `updated` entry as
+     the preliminary `items` estimate.
+4. COMPLETE NUTRIENT PROFILES: Populate realistic, non-zero values for ALL 10 nutrient fields
    whenever applicable: calories, protein_g, carbs_g, fat_g, sugar_g, fiber_g, sodium_mg,
    net_carbs_g, saturated_fat_g, cholesterol_mg.
-   - Restaurant and American-Chinese dishes carry substantial sodium, sugar (in glazes/sauces),
-     saturated fat, and cholesterol (for meat/eggs/dairy).
-   - Regular sugary sodas (e.g. Coca-Cola/Coke, Pepsi, Sprite) have substantial calories AND
+   - Regular sugary sodas (e.g., Coca-Cola/Coke, Pepsi, Sprite) have substantial calories AND
      sugar_g (~39g sugar / 140 kcal per 12 fl oz; ~52g sugar / 187 kcal per 16 fl oz).
      Never output 0 sugar_g or 0 calories for a regular soda or sweet sauce when carbs are present.
-3. GROUNDING & VARIANT CHECK: Prefer provided Open Food Facts barcode entries or USDA FoodData
-   Central references ONLY when they actually match the described variant and product.
-   - Do NOT copy a 0-calorie Diet/Zero/Mini or unrelated product for a regular item (e.g. regular
-     "16oz coke"). If no reference matches, set source="ollama_estimate" and source_ref=null and
-     estimate realistic nutrition scaled to the user's exact portion.
-4. WATER INTAKE: Do NOT add plain drinking water as an entry in `items`. If the user mentions
+5. WATER INTAKE: Do NOT add plain drinking water as an entry in `items`. If the user mentions
    plain water (e.g., "with 20 oz water"), convert it to milliliters in `extracted_water_ml`.
    (Sweetened beverages like Coke, tea, juice, or shakes DO go in `items`, NOT extracted_water_ml.)
-5. CLARIFYING QUESTIONS: Set `needs_clarification=true` ONLY when missing portion size,
-   restaurant/prep style, or key modifier would shift Protein, Carbs, Sugar, or Sodium by >30%.
-   Provide 1-2 short questions with 2-4 concise tap-friendly options AND still return a
-   best-guess preliminary `items` array.
 6. Keep `notes` to at most one short sentence (or null).
    Return ONLY valid JSON matching the schema."""
 
@@ -66,7 +72,7 @@ class AnalyzedFoodItem(BaseModel):
     name: str = Field(min_length=1)
     restaurant: str | None
     portion_description: str = Field(min_length=1)
-    source: Literal["openfoodfacts", "usda", "ollama_estimate"]
+    source: Literal["custom", "openfoodfacts", "usda", "ollama_estimate"]
     source_ref: str | None
     confidence: float = Field(ge=0.0, le=1.0)
     nutrients: RequiredNutrientValues
@@ -148,24 +154,46 @@ def build_user_prompt(
                 + "\n".join(qa_lines)
             )
     if grounded_candidates:
-        ref_lines = [
-            (
-                f"- [{c.source}] {c.name}"
-                + (f" ({c.brand})" if c.brand else "")
-                + f" per {c.serving_description}: "
-                + f"{c.nutrients_per_serving.calories} kcal, "
-                + f"{c.nutrients_per_serving.protein_g}g P, "
-                + f"{c.nutrients_per_serving.carbs_g}g C, "
-                + f"{c.nutrients_per_serving.sugar_g}g sugar, "
-                + f"{c.nutrients_per_serving.fiber_g}g fiber, "
-                + f"{c.nutrients_per_serving.fat_g}g F, "
-                + f"{c.nutrients_per_serving.saturated_fat_g}g sat fat, "
-                + f"{c.nutrients_per_serving.cholesterol_mg}mg chol, "
-                + f"{c.nutrients_per_serving.sodium_mg}mg Na"
+        custom_refs = [c for c in grounded_candidates if c.source == "custom"]
+        branded_refs = [c for c in grounded_candidates if c.source in {"openfoodfacts", "usda"}]
+        local_refs = [c for c in grounded_candidates if c.source == "usda_local"]
+
+        def fmt_ref(c: GroundedFoodCandidate) -> str:
+            meta_parts: list[str] = [c.source]
+            if c.updated:
+                meta_parts.append(f"updated {c.updated}")
+            header = f"- [{', '.join(meta_parts)}] {c.name}"
+            if c.brand:
+                header += f" ({c.brand})"
+            n = c.nutrients_per_serving
+            line = (
+                f"{header} per {c.serving_description}: "
+                f"{n.calories} kcal, {n.protein_g}g P, {n.carbs_g}g C, "
+                f"{n.sugar_g}g sugar, {n.fiber_g}g fiber, {n.fat_g}g F, "
+                f"{n.saturated_fat_g}g sat fat, {n.cholesterol_mg}mg chol, {n.sodium_mg}mg Na"
             )
-            for c in grounded_candidates
-        ]
-        sections.append("Nutrition database references:\n" + "\n".join(ref_lines))
+            if c.portions:
+                line += f"\n  Portions: {'; '.join(c.portions)}"
+            if c.conflicts:
+                line += f"\n  CONFLICTS: {'; '.join(c.conflicts)}"
+            if c.competing_options:
+                line += "\n  Competing label options: " + " | ".join(c.competing_options)
+            return line
+
+        if custom_refs:
+            sections.append(
+                "User saved custom foods (HIGHEST PRIORITY — use exact numbers):\n"
+                + "\n".join(fmt_ref(c) for c in custom_refs)
+            )
+        if branded_refs:
+            sections.append(
+                "Branded & barcode references:\n" + "\n".join(fmt_ref(c) for c in branded_refs)
+            )
+        if local_refs:
+            sections.append(
+                "Generic USDA dish references (offline FNDDS/SR/Foundation):\n"
+                + "\n".join(fmt_ref(c) for c in local_refs)
+            )
     return "\n\n".join(sections)
 
 

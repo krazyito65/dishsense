@@ -26,6 +26,37 @@ export function dedupeAndMergeBarcode(
   return existing.map((b, i) => (i === idx ? { ...b, servings: b.servings + 1 } : b));
 }
 
+export function updateBarcodeServings(
+  existing: readonly BarcodeAttachment[],
+  code: string,
+  delta: number,
+): BarcodeAttachment[] {
+  return existing.flatMap((b) => {
+    if (b.code !== code) return [b];
+    const next = b.servings + delta;
+    return next > 0 ? [{ ...b, servings: next }] : [];
+  });
+}
+
+export function removeBarcode(
+  existing: readonly BarcodeAttachment[],
+  code: string,
+): BarcodeAttachment[] {
+  return existing.filter((b) => b.code !== code);
+}
+
+export function removePhotoAt(existing: readonly string[], index: number): string[] {
+  return existing.filter((_, i) => i !== index);
+}
+
+export function mergeDictatedTranscript(baseText: string, transcript: string): string {
+  const cleanTranscript = transcript.trim();
+  if (!cleanTranscript) return baseText;
+  const trimmedBase = baseText.trimEnd();
+  if (!trimmedBase) return cleanTranscript;
+  return `${trimmedBase} ${cleanTranscript}`;
+}
+
 export function buildQueuedMealPayload(params: {
   id: string;
   text: string;

@@ -2,6 +2,7 @@ import {
   emptyNutrientProfile,
   METRIC_LABELS,
   type FoodEntry,
+  type GoalHistoryEntry,
   type GoalRule,
   type GoalsMap,
   type MealSlot,
@@ -9,7 +10,14 @@ import {
   type NutrientProfile,
   type WaterLog,
 } from "./schemas.js";
-import { formatLocalDateTime, getLocalDayKey } from "./time.js";
+import {
+  countCalendarDaysInclusive,
+  formatLocalDateTime,
+  getLocalDayKey,
+  getLocalHour,
+  isWeekendDayKey,
+  shiftDayKey,
+} from "./time.js";
 import { mlToFlOz, roundTo, sodiumMgToSaltGrams, type UnitPrefs } from "./units.js";
 
 export type GoalStatus =
@@ -204,6 +212,95 @@ export function aggregateByLocalDay(
     .map((day) => ({ ...day, totals: roundTotals(day.totals) }));
 }
 
+/**
+ * Resolves the effective goals active on a given YYYY-MM-DD local day.
+ */
+export function resolveGoalsForDay(
+  dayKey: string,
+  fallbackGoals: GoalsMap,
+  goalHistory?: readonly GoalHistoryEntry[],
+): GoalsMap {
+  if (!goalHistory || goalHistory.length === 0) {
+    return fallbackGoals;
+  }
+  const sorted = [...goalHistory].sort((a, b) =>
+    a.effectiveFromDay.localeCompare(b.effectiveFromDay),
+  );
+  let active: GoalHistoryEntry | null = null;
+  for (const entry of sorted) {
+    if (entry.effectiveFromDay <= dayKey) {
+      active = entry;
+    } else {
+      break;
+    }
+  }
+  return active ? active.goals : sorted[0]!.goals;
+}
+
+function stableGoalsSignature(goals: GoalsMap): string {
+  const keys = Object.keys(goals).sort() as MetricKey[];
+  const ordered: Record<string, GoalRule | undefined> = {};
+  for (const key of keys) {
+    ordered[key] = goals[key];
+  }
+  return JSON.stringify(ordered);
+}
+
+/**
+ * Inserts or updates an effective-dated goal snapshot in chronological order.
+ * If no prior history exists and goals changed, seeds a baseline entry so past days
+ * retain the previous targets instead of being retroactively rewritten.
+ */
+export function upsertGoalHistory(params: {
+  existingHistory?: readonly GoalHistoryEntry[];
+  previousGoals?: GoalsMap;
+  profileCreatedDay?: string;
+  effectiveFromDay: string;
+  nextGoals: GoalsMap;
+  nowUtc: string;
+  note?: string;
+}): GoalHistoryEntry[] {
+  const list: GoalHistoryEntry[] = (params.existingHistory ?? []).map((entry) => ({
+    ...entry,
+    goals: { ...entry.goals },
+  }));
+
+  if (
+    list.length === 0 &&
+    params.previousGoals &&
+    stableGoalsSignature(params.previousGoals) !== stableGoalsSignature(params.nextGoals)
+  ) {
+    const baselineDay =
+      params.profileCreatedDay && params.profileCreatedDay < params.effectiveFromDay
+        ? params.profileCreatedDay
+        : shiftDayKey(params.effectiveFromDay, -1);
+    list.push({
+      effectiveFromDay: baselineDay,
+      goals: { ...params.previousGoals },
+      updatedAtUtc: params.nowUtc,
+      note: "Previous goals",
+    });
+  }
+
+  const nextEntry: GoalHistoryEntry = {
+    effectiveFromDay: params.effectiveFromDay,
+    goals: { ...params.nextGoals },
+    updatedAtUtc: params.nowUtc,
+    ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+  };
+
+  const existingIdx = list.findIndex(
+    (entry) => entry.effectiveFromDay === params.effectiveFromDay,
+  );
+  if (existingIdx >= 0) {
+    list[existingIdx] = nextEntry;
+  } else {
+    list.push(nextEntry);
+  }
+
+  return list.sort((a, b) => a.effectiveFromDay.localeCompare(b.effectiveFromDay));
+}
+
 export interface PeriodMetricStats {
   metric: MetricKey;
   periodAAvg: number;
@@ -212,6 +309,10 @@ export interface PeriodMetricStats {
   deltaPercent: number | null;
   periodACompliancePct: number | null;
   periodBCompliancePct: number | null;
+  periodACompliantDays: number | null;
+  periodAEligibleDays: number | null;
+  periodBCompliantDays: number | null;
+  periodBEligibleDays: number | null;
 }
 
 export interface PeriodComparisonReport {
@@ -224,26 +325,53 @@ function isCompliant(status: GoalStatus): boolean {
   return status === "met" || status === "within_limit" || status === "near_limit";
 }
 
-function computePeriodAverage(days: readonly DailySummary[], metric: MetricKey): number {
-  if (days.length === 0) return 0;
-  const total = days.reduce((acc, d) => acc + d.totals[metric], 0);
-  return roundTo(total / days.length, metric === "calories" || metric === "sodium_mg" ? 0 : 1);
-}
-
-function computeCompliancePct(
+function eligibleDaysForMetric(
   days: readonly DailySummary[],
   metric: MetricKey,
-  rule?: GoalRule,
-): number | null {
-  if (!rule || rule.mode === "track_only" || days.length === 0) return null;
-  const hitCount = days.filter((d) => isCompliant(evaluateGoalProgress(metric, d.totals[metric], rule).status)).length;
-  return roundTo((hitCount / days.length) * 100, 1);
+): DailySummary[] {
+  return metric === "water_ml" ? [...days] : days.filter((d) => d.entryCount > 0);
+}
+
+function computePeriodAverage(days: readonly DailySummary[], metric: MetricKey): number {
+  const eligible = eligibleDaysForMetric(days, metric);
+  if (eligible.length === 0) return 0;
+  const total = eligible.reduce((acc, d) => acc + d.totals[metric], 0);
+  return roundTo(total / eligible.length, metric === "calories" || metric === "sodium_mg" ? 0 : 1);
+}
+
+function computeComplianceStats(
+  days: readonly DailySummary[],
+  metric: MetricKey,
+  fallbackGoals: GoalsMap,
+  goalHistory?: readonly GoalHistoryEntry[],
+): { pct: number | null; compliantDays: number | null; eligibleDays: number | null } {
+  const eligible = eligibleDaysForMetric(days, metric);
+  if (eligible.length === 0) {
+    return { pct: null, compliantDays: null, eligibleDays: null };
+  }
+  const trackedDays = eligible.filter((d) => {
+    const rule = resolveGoalsForDay(d.dayKey, fallbackGoals, goalHistory)[metric];
+    return Boolean(rule && rule.mode !== "track_only");
+  });
+  if (trackedDays.length === 0) {
+    return { pct: null, compliantDays: null, eligibleDays: null };
+  }
+  const hitCount = trackedDays.filter((d) => {
+    const rule = resolveGoalsForDay(d.dayKey, fallbackGoals, goalHistory)[metric];
+    return isCompliant(evaluateGoalProgress(metric, d.totals[metric], rule).status);
+  }).length;
+  return {
+    pct: roundTo((hitCount / trackedDays.length) * 100, 1),
+    compliantDays: hitCount,
+    eligibleDays: trackedDays.length,
+  };
 }
 
 export function comparePeriods(
   periodADays: readonly DailySummary[],
   periodBDays: readonly DailySummary[],
   goals: GoalsMap,
+  goalHistory?: readonly GoalHistoryEntry[],
 ): PeriodComparisonReport {
   const keys = Object.keys(METRIC_LABELS) as MetricKey[];
   const metrics = {} as Record<MetricKey, PeriodMetricStats>;
@@ -253,15 +381,20 @@ export function comparePeriods(
     const bAvg = computePeriodAverage(periodBDays, metric);
     const deltaAbsolute = roundTo(aAvg - bAvg, metric === "calories" || metric === "sodium_mg" ? 0 : 1);
     const deltaPercent = bAvg === 0 ? null : roundTo(((aAvg - bAvg) / bAvg) * 100, 1);
-    const rule = goals[metric];
+    const aStats = computeComplianceStats(periodADays, metric, goals, goalHistory);
+    const bStats = computeComplianceStats(periodBDays, metric, goals, goalHistory);
     metrics[metric] = {
       metric,
       periodAAvg: aAvg,
       periodBAvg: bAvg,
       deltaAbsolute,
       deltaPercent,
-      periodACompliancePct: computeCompliancePct(periodADays, metric, rule),
-      periodBCompliancePct: computeCompliancePct(periodBDays, metric, rule),
+      periodACompliancePct: aStats.pct,
+      periodBCompliancePct: bStats.pct,
+      periodACompliantDays: aStats.compliantDays,
+      periodAEligibleDays: aStats.eligibleDays,
+      periodBCompliantDays: bStats.compliantDays,
+      periodBEligibleDays: bStats.eligibleDays,
     };
   }
 
@@ -269,6 +402,239 @@ export function comparePeriods(
     periodADayCount: periodADays.length,
     periodBDayCount: periodBDays.length,
     metrics,
+  };
+}
+
+export interface WeekdayWeekendMetricAvg {
+  weekdayAvg: number | null;
+  weekendAvg: number | null;
+}
+
+export interface MealSlotShare {
+  slot: MealSlot;
+  calories: number;
+  calorieSharePct: number;
+  protein_g: number;
+  entryCount: number;
+}
+
+export interface LateNightStats {
+  cutoffHourLocal: number;
+  entryCount: number;
+  calories: number;
+  totalCalories: number;
+  calorieSharePct: number;
+}
+
+export interface TopFoodSummary {
+  name: string;
+  count: number;
+  totalCalories: number;
+  totalProteinG: number;
+  avgCalories: number;
+}
+
+export interface ConfidenceBucketStats {
+  count: number;
+  calories: number;
+  calorieSharePct: number;
+}
+
+export interface ConfidenceSummary {
+  high: ConfidenceBucketStats;
+  medium: ConfidenceBucketStats;
+  low: ConfidenceBucketStats;
+  totalItems: number;
+  lowConfidenceWarning: boolean;
+  lowCoverageWarning: boolean;
+}
+
+export interface PeriodInsightsReport {
+  totalCalendarDays: number;
+  foodLoggedDays: number;
+  weekdayVsWeekend: {
+    weekdayCount: number;
+    weekendCount: number;
+    metrics: Record<MetricKey, WeekdayWeekendMetricAvg>;
+  };
+  mealSlotShares: MealSlotShare[];
+  lateNight: LateNightStats;
+  topFoods: TopFoodSummary[];
+  confidenceSummary: ConfidenceSummary;
+}
+
+function maybeAvg(days: readonly DailySummary[], metric: MetricKey): number | null {
+  const eligible = eligibleDaysForMetric(days, metric);
+  if (eligible.length === 0) return null;
+  const total = eligible.reduce((acc, d) => acc + d.totals[metric], 0);
+  return roundTo(total / eligible.length, metric === "calories" || metric === "sodium_mg" ? 0 : 1);
+}
+
+/**
+ * Computes pattern insights and data-quality diagnostics for completed meals in [fromDay, toDay].
+ */
+export function computePeriodInsights(params: {
+  entries: readonly FoodEntry[];
+  periodADays: readonly DailySummary[];
+  timeZone: string;
+  fromDay: string;
+  toDay: string;
+}): PeriodInsightsReport {
+  const totalCalendarDays = countCalendarDaysInclusive(params.fromDay, params.toDay);
+  const foodLoggedDays = params.periodADays.filter((d) => d.entryCount > 0).length;
+
+  const weekdayDays = params.periodADays.filter((d) => !isWeekendDayKey(d.dayKey));
+  const weekendDays = params.periodADays.filter((d) => isWeekendDayKey(d.dayKey));
+  const weekdayFoodCount = weekdayDays.filter((d) => d.entryCount > 0).length;
+  const weekendFoodCount = weekendDays.filter((d) => d.entryCount > 0).length;
+
+  const metricKeys = Object.keys(METRIC_LABELS) as MetricKey[];
+  const wwMetrics = {} as Record<MetricKey, WeekdayWeekendMetricAvg>;
+  for (const metric of metricKeys) {
+    wwMetrics[metric] = {
+      weekdayAvg: maybeAvg(weekdayDays, metric),
+      weekendAvg: maybeAvg(weekendDays, metric),
+    };
+  }
+
+  const slotOrder: MealSlot[] = ["breakfast", "lunch", "dinner", "snack"];
+  const slotMap: Record<MealSlot, { calories: number; protein_g: number; entryCount: number }> = {
+    breakfast: { calories: 0, protein_g: 0, entryCount: 0 },
+    lunch: { calories: 0, protein_g: 0, entryCount: 0 },
+    dinner: { calories: 0, protein_g: 0, entryCount: 0 },
+    snack: { calories: 0, protein_g: 0, entryCount: 0 },
+  };
+
+  let totalEntryCalories = 0;
+  let lateNightCount = 0;
+  let lateNightCalories = 0;
+
+  const foodGroups = new Map<
+    string,
+    { displayName: string; count: number; totalCalories: number; totalProteinG: number }
+  >();
+
+  let highCount = 0;
+  let highCalories = 0;
+  let medCount = 0;
+  let medCalories = 0;
+  let lowCount = 0;
+  let lowCalories = 0;
+  let totalItemCalories = 0;
+
+  for (const entry of params.entries) {
+    if (entry.status !== "completed") continue;
+    const dayKey = getLocalDayKey(entry.loggedAtUtc, params.timeZone);
+    if (dayKey < params.fromDay || dayKey > params.toDay) continue;
+
+    slotMap[entry.mealSlot].calories += entry.totals.calories;
+    slotMap[entry.mealSlot].protein_g += entry.totals.protein_g;
+    slotMap[entry.mealSlot].entryCount += 1;
+    totalEntryCalories += entry.totals.calories;
+
+    if (getLocalHour(entry.loggedAtUtc, params.timeZone) >= 20) {
+      lateNightCount += 1;
+      lateNightCalories += entry.totals.calories;
+    }
+
+    for (const item of entry.items) {
+      const trimmed = item.name.trim() || "Unnamed dish";
+      const key = trimmed.toLowerCase();
+      const existing = foodGroups.get(key);
+      if (existing) {
+        existing.count += 1;
+        existing.totalCalories += item.nutrients.calories;
+        existing.totalProteinG += item.nutrients.protein_g;
+      } else {
+        foodGroups.set(key, {
+          displayName: trimmed,
+          count: 1,
+          totalCalories: item.nutrients.calories,
+          totalProteinG: item.nutrients.protein_g,
+        });
+      }
+
+      totalItemCalories += item.nutrients.calories;
+      if (item.confidence >= 0.8) {
+        highCount += 1;
+        highCalories += item.nutrients.calories;
+      } else if (item.confidence >= 0.5) {
+        medCount += 1;
+        medCalories += item.nutrients.calories;
+      } else {
+        lowCount += 1;
+        lowCalories += item.nutrients.calories;
+      }
+    }
+  }
+
+  const mealSlotShares: MealSlotShare[] = slotOrder.map((slot) => {
+    const s = slotMap[slot];
+    return {
+      slot,
+      calories: Math.round(s.calories),
+      calorieSharePct:
+        totalEntryCalories > 0 ? roundTo((s.calories / totalEntryCalories) * 100, 1) : 0,
+      protein_g: roundTo(s.protein_g, 1),
+      entryCount: s.entryCount,
+    };
+  });
+
+  const topFoods: TopFoodSummary[] = Array.from(foodGroups.values())
+    .map((g) => ({
+      name: g.displayName,
+      count: g.count,
+      totalCalories: Math.round(g.totalCalories),
+      totalProteinG: roundTo(g.totalProteinG, 1),
+      avgCalories: Math.round(g.totalCalories / g.count),
+    }))
+    .sort((a, b) => b.totalCalories - a.totalCalories || b.count - a.count)
+    .slice(0, 10);
+
+  const shareOf = (cal: number) =>
+    totalItemCalories > 0 ? roundTo((cal / totalItemCalories) * 100, 1) : 0;
+
+  const lowBucket: ConfidenceBucketStats = {
+    count: lowCount,
+    calories: Math.round(lowCalories),
+    calorieSharePct: shareOf(lowCalories),
+  };
+
+  return {
+    totalCalendarDays,
+    foodLoggedDays,
+    weekdayVsWeekend: {
+      weekdayCount: weekdayFoodCount,
+      weekendCount: weekendFoodCount,
+      metrics: wwMetrics,
+    },
+    mealSlotShares,
+    lateNight: {
+      cutoffHourLocal: 20,
+      entryCount: lateNightCount,
+      calories: Math.round(lateNightCalories),
+      totalCalories: Math.round(totalEntryCalories),
+      calorieSharePct:
+        totalEntryCalories > 0 ? roundTo((lateNightCalories / totalEntryCalories) * 100, 1) : 0,
+    },
+    topFoods,
+    confidenceSummary: {
+      high: {
+        count: highCount,
+        calories: Math.round(highCalories),
+        calorieSharePct: shareOf(highCalories),
+      },
+      medium: {
+        count: medCount,
+        calories: Math.round(medCalories),
+        calorieSharePct: shareOf(medCalories),
+      },
+      low: lowBucket,
+      totalItems: highCount + medCount + lowCount,
+      lowConfidenceWarning: lowBucket.calorieSharePct >= 25,
+      lowCoverageWarning:
+        totalCalendarDays >= 4 && foodLoggedDays < Math.ceil(totalCalendarDays / 2),
+    },
   };
 }
 
@@ -407,6 +773,7 @@ export interface DoctorReportModel {
   unitPrefs: UnitPrefs;
   comparison: PeriodComparisonReport;
   dailySummaries: DailySummary[];
+  insights?: PeriodInsightsReport;
 }
 
 export function buildDoctorReportModel(params: {
@@ -418,8 +785,22 @@ export function buildDoctorReportModel(params: {
   periodBDays: readonly DailySummary[];
   pinnedMetrics: MetricKey[];
   goals: GoalsMap;
+  goalHistory?: readonly GoalHistoryEntry[];
   unitPrefs: UnitPrefs;
+  entries?: readonly FoodEntry[];
+  fromDay?: string;
+  toDay?: string;
 }): DoctorReportModel {
+  const insights =
+    params.entries && params.fromDay && params.toDay
+      ? computePeriodInsights({
+          entries: params.entries,
+          periodADays: params.periodADays,
+          timeZone: params.timeZone,
+          fromDay: params.fromDay,
+          toDay: params.toDay,
+        })
+      : undefined;
   return {
     generatedAtUtc: params.generatedAtUtc,
     timeZone: params.timeZone,
@@ -428,7 +809,13 @@ export function buildDoctorReportModel(params: {
     pinnedMetrics: params.pinnedMetrics,
     goals: params.goals,
     unitPrefs: params.unitPrefs,
-    comparison: comparePeriods(params.periodADays, params.periodBDays, params.goals),
+    comparison: comparePeriods(
+      params.periodADays,
+      params.periodBDays,
+      params.goals,
+      params.goalHistory,
+    ),
     dailySummaries: [...params.periodADays],
+    ...(insights ? { insights } : {}),
   };
 }

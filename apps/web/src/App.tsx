@@ -595,6 +595,7 @@ export function App() {
               waterLogs={snapshot.waterLogs}
               pinnedMetrics={profile.pinnedMetrics}
               goals={profile.goals}
+              goalHistory={profile.goalHistory}
               unitPrefs={profile.unitPrefs}
               timeZone={viewerTimeZone}
               theme={theme}
@@ -609,7 +610,12 @@ export function App() {
             />
           )}
           {activeTab === "settings" && (
-            <SettingsAndSharesPage profile={profile} mode={snapshot.mode} onRefresh={refresh} />
+            <SettingsAndSharesPage
+              profile={profile}
+              customFoods={snapshot.customFoods}
+              mode={snapshot.mode}
+              onRefresh={refresh}
+            />
           )}
           {activeTab === "admin" && isAdmin && (
             <AdminPage

@@ -217,12 +217,34 @@ export const FoodItemSchema = z.object({
   name: z.string().min(1),
   restaurant: z.string().optional(),
   portionDescription: z.string().min(1),
-  source: z.enum(["openfoodfacts", "usda", "ollama_estimate", "manual"]),
+  source: z.enum(["custom", "openfoodfacts", "usda", "ollama_estimate", "manual"]),
   sourceRef: z.string().optional(),
   confidence: z.number().min(0).max(1),
   nutrients: NutrientProfileSchema,
 });
 export type FoodItem = z.infer<typeof FoodItemSchema>;
+
+export const CustomFoodSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).max(200),
+  brand: z.string().max(120).optional(),
+  servingDescription: z.string().min(1).max(120),
+  servingGrams: z.number().positive().optional(),
+  barcode: z.string().max(64).optional(),
+  nutrients: NutrientProfileSchema,
+  note: z.string().max(300).optional(),
+  createdAtUtc: UtcIsoSchema,
+  updatedAtUtc: UtcIsoSchema,
+});
+export type CustomFood = z.infer<typeof CustomFoodSchema>;
+
+export const GoalHistoryEntrySchema = z.object({
+  effectiveFromDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD day key"),
+  goals: GoalsMapSchema,
+  updatedAtUtc: UtcIsoSchema,
+  note: z.string().max(200).optional(),
+});
+export type GoalHistoryEntry = z.infer<typeof GoalHistoryEntrySchema>;
 
 export const FoodEntrySchema = z.object({
   id: z.string().min(1),
@@ -297,6 +319,7 @@ export const UserProfileSchema = z.object({
   displayName: z.string().optional(),
   pinnedMetrics: z.array(MetricKeySchema).min(1),
   goals: GoalsMapSchema,
+  goalHistory: z.array(GoalHistoryEntrySchema).optional(),
   unitPrefs: UnitPrefsSchema,
   waterQuickAmountsOz: z.array(z.number().positive()).default([8, 16, 24]),
   linkedProviders: z.array(z.string()).default(["google.com"]),

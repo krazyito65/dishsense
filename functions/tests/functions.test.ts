@@ -68,6 +68,13 @@ describe("SHA3-256 Share Token API", () => {
         recordedTimezone: "America/Chicago",
         pinnedMetrics: ["protein_g", "carbs_g", "sodium_mg", "water_ml"],
         goals: {},
+        goalHistory: [
+          {
+            effectiveFromDay: "2026-12-01",
+            goals: { protein_g: { mode: "min_goal" as const, target: 90 } },
+            updatedAtUtc: "2026-12-01T12:00:00.000Z",
+          },
+        ],
         unitPrefs: { waterUnit: "fl_oz" as const, sodiumDisplay: "sodium_mg" as const },
       }),
       getCompletedEntries: async () => [sampleEntry("2026-12-19T18:00:00.000Z")],
@@ -81,6 +88,8 @@ describe("SHA3-256 Share Token API", () => {
     const ok = await handleGetSharedLogData(deps, { token });
     expect(ok.status).toBe(200);
     expect(accessCount).toBe(1);
+    const returnedProfile = ok.body.profile as { goalHistory?: Array<{ effectiveFromDay: string }> };
+    expect(returnedProfile.goalHistory?.[0]?.effectiveFromDay).toBe("2026-12-01");
     const returnedEntries = ok.body.entries as Array<Record<string, unknown>>;
     expect((returnedEntries[0]?.rawInput as { photoPaths: string[] }).photoPaths).toEqual([]);
     expect(returnedEntries[0]?.photoUrls).toEqual(["https://signed.local/users/u1/entries/e-1/meal.jpg?exp=900"]);

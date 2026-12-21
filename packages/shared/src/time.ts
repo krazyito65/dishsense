@@ -126,3 +126,48 @@ export function formatShortDay(dayKey: string): string {
     day: "numeric",
   }).format(anchor);
 }
+
+/**
+ * Returns the local hour (0..23) for a UTC ISO timestamp in the specified IANA timezone.
+ */
+export function getLocalHour(utcIso: string, timeZone: string): number {
+  assertUtcIso(utcIso, "utcIso");
+  const date = new Date(utcIso);
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hour: "2-digit",
+    hourCycle: "h23",
+  });
+  const hourStr = formatter.formatToParts(date).find((p) => p.type === "hour")?.value ?? "0";
+  const parsed = Number.parseInt(hourStr, 10);
+  if (!Number.isFinite(parsed)) return 0;
+  return parsed === 24 ? 0 : parsed;
+}
+
+/**
+ * Returns true if the YYYY-MM-DD calendar day falls on Saturday or Sunday.
+ */
+export function isWeekendDayKey(dayKey: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!match) {
+    throw new Error(`Invalid day key "${dayKey}". Expected YYYY-MM-DD.`);
+  }
+  const anchor = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0));
+  const dow = anchor.getUTCDay();
+  return dow === 0 || dow === 6;
+}
+
+/**
+ * Returns the inclusive number of calendar days between two YYYY-MM-DD keys (0 if toDay < fromDay).
+ */
+export function countCalendarDaysInclusive(fromDay: string, toDay: string): number {
+  const mFrom = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromDay);
+  const mTo = /^(\d{4})-(\d{2})-(\d{2})$/.exec(toDay);
+  if (!mFrom || !mTo) {
+    throw new Error(`Invalid day range "${fromDay}".."${toDay}". Expected YYYY-MM-DD.`);
+  }
+  const startMs = Date.UTC(Number(mFrom[1]), Number(mFrom[2]) - 1, Number(mFrom[3]), 12, 0, 0);
+  const endMs = Date.UTC(Number(mTo[1]), Number(mTo[2]) - 1, Number(mTo[3]), 12, 0, 0);
+  if (endMs < startMs) return 0;
+  return Math.round((endMs - startMs) / 86_400_000) + 1;
+}

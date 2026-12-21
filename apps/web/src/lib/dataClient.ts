@@ -10,11 +10,14 @@ import {
   stripUndefined,
   sumNutrientProfiles,
   todayLocalDayKey,
+  upsertGoalHistory,
   type AccountDirectoryEntry,
+  type CustomFood,
   type EnrollmentConfig,
   type EnrollmentMode,
   type FoodEntry,
   type FoodItem,
+  type GoalHistoryEntry,
   type MealSlot,
   type PreApprovedInvite,
   type ShareLink,
@@ -60,6 +63,7 @@ export interface AppSnapshot {
   entries: FoodEntry[];
   waterLogs: WaterLog[];
   shareLinks: ShareLink[];
+  customFoods: CustomFood[];
   workerStatus: WorkerStatus;
   demoPersona?: DemoPreviewPersona;
 }
@@ -110,6 +114,7 @@ export interface SharedPortalPayload {
     recordedTimezone: string;
     pinnedMetrics: UserProfile["pinnedMetrics"];
     goals: UserProfile["goals"];
+    goalHistory?: GoalHistoryEntry[];
     unitPrefs: UserProfile["unitPrefs"];
   };
   entries: FoodEntry[];
@@ -128,6 +133,7 @@ interface DemoStore {
   entries: FoodEntry[];
   waterLogs: WaterLog[];
   shareLinks: ShareLink[];
+  customFoods?: CustomFood[];
   rawTokens: Record<string, string>;
   workerStatus: WorkerStatus;
 }
@@ -408,6 +414,20 @@ function makeSeedDemoStore(): DemoStore {
         accessCount: 2,
       },
     ],
+    customFoods: [
+      {
+        id: "demo-cf-1",
+        name: "Ready-to-Drink Protein Shake",
+        brand: "House Brand",
+        servingDescription: "1 bottle (325 mL)",
+        servingGrams: 325,
+        barcode: "001234567890",
+        nutrients: { ...shakeItem.nutrients },
+        note: "Exact label saved from bottle",
+        createdAtUtc: isoAt(lastWeek, "14", "00"),
+        updatedAtUtc: isoAt(lastWeek, "14", "00"),
+      },
+    ],
     rawTokens: { [demoHash]: demoToken },
     workerStatus: {
       hostname: "demo-pc",
@@ -503,6 +523,7 @@ export function fetchDemoSharedPayload(
         recordedTimezone: store.user.recordedTimezone,
         pinnedMetrics: store.user.pinnedMetrics,
         goals: store.user.goals,
+        ...(store.user.goalHistory ? { goalHistory: store.user.goalHistory } : {}),
         unitPrefs: store.user.unitPrefs,
       },
       entries: store.entries.filter((e) => e.status === "completed"),
@@ -717,6 +738,8 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
       entries: simulatedAccount.accountStatus === "approved" ? store.entries : [],
       waterLogs: simulatedAccount.accountStatus === "approved" ? store.waterLogs : [],
       shareLinks: simulatedAccount.accountStatus === "approved" ? store.shareLinks : [],
+      customFoods:
+        simulatedAccount.accountStatus === "approved" ? (store.customFoods ?? []) : [],
       workerStatus: store.workerStatus,
       demoPersona: store.demoPersona,
     };
@@ -741,6 +764,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
       entries: [],
       waterLogs: [],
       shareLinks: [],
+      customFoods: [],
       workerStatus: {
         hostname: "local-worker",
         platform: "unknown",
@@ -762,6 +786,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
     entries: [],
     waterLogs: [],
     shareLinks: [],
+    customFoods: [],
     workerStatus: {
       hostname: "local-worker",
       platform: "unknown",
@@ -816,6 +841,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
       entries: [],
       waterLogs: [],
       shareLinks: [],
+      customFoods: [],
       workerStatus: {
         hostname: "local-worker",
         platform: "unknown",
@@ -839,6 +865,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
       entries: [],
       waterLogs: [],
       shareLinks: [],
+      customFoods: [],
       workerStatus: {
         hostname: "local-worker",
         platform: "unknown",
@@ -866,16 +893,20 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
     };
   }
 
-  const [entriesSnap, waterSnap, sharesSnap, workerSnap] = await Promise.all([
+  const [entriesSnap, waterSnap, sharesSnap, customFoodsSnap, workerSnap] = await Promise.all([
     getDocs(query(collection(db, "users", current.uid, "entries"), orderBy("loggedAtUtc", "desc"))),
     getDocs(query(collection(db, "users", current.uid, "waterLogs"), orderBy("loggedAtUtc", "desc"))),
     getDocs(query(collection(db, "users", current.uid, "shareLinks"), orderBy("createdAtUtc", "desc"))),
+    getDocs(collection(db, "users", current.uid, "customFoods")),
     getDoc(doc(db, "users", current.uid, "system", "worker")),
   ]);
 
   const entries = entriesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FoodEntry, "id">) }));
   const waterLogs = waterSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WaterLog, "id">) }));
   const shareLinks = sharesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ShareLink, "id">) }));
+  const customFoods = customFoodsSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<CustomFood, "id">) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const workerStatus: WorkerStatus = workerSnap.exists()
     ? (workerSnap.data() as WorkerStatus)
     : {
@@ -895,6 +926,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
     entries,
     waterLogs,
     shareLinks,
+    customFoods,
     workerStatus,
   };
 }
@@ -1380,17 +1412,104 @@ export async function deleteMealEntry(entryId: string): Promise<void> {
   }
 }
 
-export async function saveUserProfile(profile: UserProfile): Promise<void> {
+export async function saveUserProfile(
+  profile: UserProfile,
+  options?: { effectiveFromDay?: string; goalNote?: string },
+): Promise<void> {
+  const nowUtc = nowUtcIso();
+  const effectiveFromDay =
+    options?.effectiveFromDay ?? todayLocalDayKey(profile.recordedTimezone || getViewerTimeZone());
+
   if (!isFirebaseConfigured()) {
     const store = loadDemoStore();
-    store.user = profile;
+    const profileCreatedDay = store.user.createdAtUtc.slice(0, 10);
+    const nextHistory = upsertGoalHistory({
+      existingHistory: profile.goalHistory ?? store.user.goalHistory,
+      previousGoals: store.user.goals,
+      profileCreatedDay,
+      effectiveFromDay,
+      nextGoals: profile.goals,
+      nowUtc,
+      note: options?.goalNote,
+    });
+    store.user = stripUndefined({ ...profile, goalHistory: nextHistory });
     saveDemoStore(store);
     return;
   }
   const { auth, db } = getFirebaseServices();
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Sign in required.");
-  await setDoc(doc(db, "users", uid), stripUndefined(profile), { merge: true });
+  const userRef = doc(db, "users", uid);
+  const existingSnap = await getDoc(userRef);
+  const existingData = existingSnap.exists() ? (existingSnap.data() as UserProfile) : undefined;
+  const profileCreatedDay = existingData?.createdAtUtc?.slice(0, 10);
+  const nextHistory = upsertGoalHistory({
+    existingHistory: profile.goalHistory ?? existingData?.goalHistory,
+    previousGoals: existingData?.goals,
+    profileCreatedDay,
+    effectiveFromDay,
+    nextGoals: profile.goals,
+    nowUtc,
+    note: options?.goalNote,
+  });
+  await setDoc(userRef, stripUndefined({ ...profile, goalHistory: nextHistory }), { merge: true });
+}
+
+export async function saveCustomFood(
+  input: Omit<CustomFood, "id" | "createdAtUtc" | "updatedAtUtc"> & {
+    id?: string;
+    createdAtUtc?: string;
+  },
+): Promise<CustomFood> {
+  const nowUtc = nowUtcIso();
+  const id = input.id ?? crypto.randomUUID();
+  const saved: CustomFood = stripUndefined({
+    id,
+    name: input.name.trim(),
+    brand: input.brand?.trim() || undefined,
+    servingDescription: input.servingDescription.trim() || "1 serving",
+    servingGrams:
+      input.servingGrams && input.servingGrams > 0 ? input.servingGrams : undefined,
+    barcode: input.barcode?.trim() || undefined,
+    nutrients: { ...input.nutrients },
+    note: input.note?.trim() || undefined,
+    createdAtUtc: input.createdAtUtc ?? nowUtc,
+    updatedAtUtc: nowUtc,
+  });
+
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    const list = [...(store.customFoods ?? [])];
+    const idx = list.findIndex((f) => f.id === id);
+    if (idx >= 0) {
+      list[idx] = saved;
+    } else {
+      list.push(saved);
+    }
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    store.customFoods = list;
+    saveDemoStore(store);
+    return saved;
+  }
+
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await setDoc(doc(db, "users", uid, "customFoods", id), saved);
+  return saved;
+}
+
+export async function deleteCustomFood(customFoodId: string): Promise<void> {
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    store.customFoods = (store.customFoods ?? []).filter((f) => f.id !== customFoodId);
+    saveDemoStore(store);
+    return;
+  }
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await deleteDoc(doc(db, "users", uid, "customFoods", customFoodId));
 }
 
 export async function acceptCurrentDisclaimer(): Promise<{

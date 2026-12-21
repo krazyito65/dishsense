@@ -18,12 +18,14 @@ from .idle_guard import ReadinessDecision, evaluate_worker_readiness
 from .nutrition_grounding import (
     GroundedFoodCandidate,
     NutritionCache,
-    lookup_barcode_openfoodfacts,
-    search_usda_foods,
+    lookup_barcode_dual,
+    match_custom_foods,
+    search_branded_foods,
 )
 from .ollama_pipeline import MealAnalysisResponse, OllamaDishAnalyzer, sum_nutrients
 from .time_utils import utc_now_iso
 from .transcriber import transcribe_audio_file
+from .usda_local import search_local_usda
 
 logger = logging.getLogger("dishsense_worker")
 
@@ -88,6 +90,7 @@ def process_single_entry(
     config: WorkerConfig,
     analyzer: OllamaDishAnalyzer,
     cache: NutritionCache,
+    custom_foods: list[dict[str, Any]] | None = None,
     download_blob_fn: Any = None,
     delete_blob_fn: Any = None,
 ) -> tuple[dict[str, Any], str | None]:
@@ -123,19 +126,41 @@ def process_single_entry(
                 download_blob_fn(str(remote), local_img)
                 local_photos.append(local_img)
 
-        # 3. Nutrition grounding (Open Food Facts barcodes + USDA search)
+        # 3. Nutrition grounding priority:
+        #    (a) user saved custom foods -> (b) dual-source barcodes ->
+        #    (c) offline USDA FTS5 (FNDDS dish bias) -> (d) dual-source branded search
         grounded: list[GroundedFoodCandidate] = []
-        for bc in barcodes:
-            code = bc.get("code") if isinstance(bc, dict) else str(bc)
-            if code:
-                hit = lookup_barcode_openfoodfacts(str(code), cache=cache)
-                if hit is not None:
-                    grounded.append(hit)
+        barcode_codes = [
+            str(bc.get("code") if isinstance(bc, dict) else bc).strip()
+            for bc in barcodes
+            if bc
+        ]
+        barcode_codes = [code for code in barcode_codes if code]
+        combined_query = " ".join(
+            p for p in [restaurant or "", description, audio_transcript or ""] if p
+        ).strip()
 
-        combined_query = " ".join(p for p in [restaurant or "", description] if p).strip()
-        if combined_query and config.usda_api_key:
+        if custom_foods:
             grounded.extend(
-                search_usda_foods(combined_query, config.usda_api_key, cache=cache)
+                match_custom_foods(combined_query, barcode_codes, custom_foods, limit=4)
+            )
+
+        for code in barcode_codes:
+            hit = lookup_barcode_dual(code, api_key=config.usda_api_key, cache=cache)
+            if hit is not None:
+                grounded.append(hit)
+
+        if combined_query:
+            grounded.extend(
+                search_local_usda(combined_query, Path(config.usda_local_db_path), limit=4)
+            )
+            grounded.extend(
+                search_branded_foods(
+                    combined_query,
+                    api_key=config.usda_api_key,
+                    limit=4,
+                    cache=cache,
+                )
             )
 
         # 4. Ollama vision + whole-dish structured analysis
@@ -284,6 +309,7 @@ def run_batch(
     processed = 0
     seen_uids: set[str] = set()
     account_access_cache: dict[str, tuple[bool, bool]] = {}
+    custom_foods_cache: dict[str, list[dict[str, Any]]] = {}
     try:
         for snap in queued_docs:
             data = snap.to_dict() or {}
@@ -333,11 +359,19 @@ def run_batch(
                 del_fn = (
                     (lambda remote: bucket.blob(remote).delete()) if bucket is not None else None
                 )
+                if uid not in custom_foods_cache:
+                    cf_docs = list(
+                        db.collection("users").document(uid).collection("customFoods").stream()
+                    )
+                    custom_foods_cache[uid] = [
+                        {"id": cf.id, **(cf.to_dict() or {})} for cf in cf_docs
+                    ]
                 update, _ = process_single_entry(
                     data,
                     config=config,
                     analyzer=analyzer,
                     cache=cache,
+                    custom_foods=custom_foods_cache[uid],
                     download_blob_fn=dl_fn,
                     delete_blob_fn=del_fn,
                 )

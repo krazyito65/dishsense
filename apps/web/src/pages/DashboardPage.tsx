@@ -5,6 +5,7 @@ import {
   formatSodiumValue,
   getLocalDayKey,
   METRIC_LABELS,
+  resolveGoalsForDay,
   shiftDayKey,
   todayLocalDayKey,
   type FoodEntry,
@@ -90,6 +91,8 @@ function formatSubtitleDate(dayKey: string): string {
 
 function friendlySourceLabel(source: string): string {
   switch (source) {
+    case "custom":
+      return "My Food";
     case "openfoodfacts":
       return "Barcode";
     case "usda":
@@ -172,7 +175,11 @@ export function DashboardPage({
     [entries],
   );
 
-  const waterGoalMl = profile.goals.water_ml?.target ?? profile.goals.water_ml?.min ?? 1893;
+  const resolvedGoals = useMemo(
+    () => resolveGoalsForDay(selectedDay, profile.goals, profile.goalHistory),
+    [selectedDay, profile.goals, profile.goalHistory],
+  );
+  const waterGoalMl = resolvedGoals.water_ml?.target ?? resolvedGoals.water_ml?.min ?? 1893;
 
   const openLogForSlot = (slot: MealSlot) => {
     setFoodDrawerSlot(slot);
@@ -303,7 +310,7 @@ export function DashboardPage({
               key={metric}
               metric={metric}
               actual={dayTotals[metric]}
-              rule={profile.goals[metric]}
+              rule={resolvedGoals[metric]}
               unitPrefs={profile.unitPrefs}
             />
           ))}

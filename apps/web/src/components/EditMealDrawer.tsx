@@ -5,11 +5,12 @@ import {
   type FoodItem,
   type MealSlot,
 } from "@dishsense/shared";
-import { Plus, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import { BookmarkPlus, Check, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   deleteMealEntry,
   requeueMealEntry,
+  saveCustomFood,
   updateEntryManualTotals,
   updateQueuedMealEntry,
 } from "../lib/dataClient.js";
@@ -39,6 +40,8 @@ export function EditMealDrawer({
   const [mealText, setMealText] = useState("");
   const [restaurant, setRestaurant] = useState("");
   const [items, setItems] = useState<FoodItem[]>([]);
+  const [savedFoodIds, setSavedFoodIds] = useState<Record<string, boolean>>({});
+  const [savingFoodId, setSavingFoodId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +52,8 @@ export function EditMealDrawer({
       setMealText(entry.rawInput.text);
       setRestaurant(entry.rawInput.restaurant ?? "");
       setItems(entry.items.map((item) => ({ ...item, nutrients: { ...item.nutrients } })));
+      setSavedFoodIds({});
+      setSavingFoodId(null);
       setConfirmDelete(false);
       setError(null);
     }
@@ -94,6 +99,31 @@ export function EditMealDrawer({
 
   const handleRemoveItem = (idx: number) => {
     setItems((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleSaveToMyFoods = async (item: FoodItem) => {
+    const cleanName = item.name.trim();
+    if (!cleanName) {
+      setError("Enter a dish name before saving to My Foods.");
+      return;
+    }
+    setSavingFoodId(item.id);
+    setError(null);
+    try {
+      await saveCustomFood({
+        name: cleanName,
+        brand: item.restaurant?.trim() || restaurant.trim() || undefined,
+        servingDescription: item.portionDescription.trim() || "1 serving",
+        nutrients: item.nutrients,
+        note: "Saved from Edit Meal",
+      });
+      setSavedFoodIds((prev) => ({ ...prev, [item.id]: true }));
+      await onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save custom food.");
+    } finally {
+      setSavingFoodId(null);
+    }
   };
 
   const handleSave = async () => {
@@ -331,18 +361,42 @@ export function EditMealDrawer({
               key={item.id}
               className="space-y-3 rounded-2xl border border-stone-200 bg-[#FAF8F5] p-4 dark:border-stone-800 dark:bg-stone-900/70"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-stone-500 dark:text-stone-400">
                   Dish {idx + 1}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => handleRemoveItem(idx)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/15"
-                >
-                  <Trash2 className="h-3 w-3" />
-                  Remove item
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={savingFoodId === item.id || savedFoodIds[item.id]}
+                    onClick={() => void handleSaveToMyFoods(item)}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
+                      savedFoodIds[item.id]
+                        ? "bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300"
+                        : "text-teal-700 hover:bg-teal-50 dark:text-teal-300 dark:hover:bg-teal-500/15"
+                    } disabled:opacity-75`}
+                  >
+                    {savedFoodIds[item.id] ? (
+                      <>
+                        <Check className="h-3 w-3" />
+                        Saved
+                      </>
+                    ) : (
+                      <>
+                        <BookmarkPlus className="h-3 w-3" />
+                        {savingFoodId === item.id ? "Saving..." : "Save to My Foods"}
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveItem(idx)}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Remove item
+                  </button>
+                </div>
               </div>
               <div className="space-y-2">
                 <label className="block text-[11px] font-medium text-stone-500">Dish name</label>

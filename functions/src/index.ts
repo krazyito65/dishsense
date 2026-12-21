@@ -86,6 +86,9 @@ export const getSharedLogData = onRequest({ region: REGION, cors: true }, async 
             "water_ml",
           ]) as SharedOwnerProfile["pinnedMetrics"],
           goals: (data.goals ?? {}) as SharedOwnerProfile["goals"],
+          ...(Array.isArray(data.goalHistory)
+            ? { goalHistory: data.goalHistory as SharedOwnerProfile["goalHistory"] }
+            : {}),
           unitPrefs: (data.unitPrefs ?? {
             waterUnit: "fl_oz",
             sodiumDisplay: "sodium_mg",

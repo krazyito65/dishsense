@@ -111,6 +111,7 @@ export function SharedDoctorViewPage({
         waterLogs={payload.waterLogs}
         pinnedMetrics={payload.profile.pinnedMetrics}
         goals={payload.profile.goals}
+        goalHistory={payload.profile.goalHistory}
         unitPrefs={payload.profile.unitPrefs}
         timeZone={activeTz}
         theme={theme}

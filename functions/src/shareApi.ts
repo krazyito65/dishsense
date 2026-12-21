@@ -1,4 +1,11 @@
-import type { FoodEntry, GoalsMap, MetricKey, UnitPrefs, WaterLog } from "@dishsense/shared";
+import type {
+  FoodEntry,
+  GoalHistoryEntry,
+  GoalsMap,
+  MetricKey,
+  UnitPrefs,
+  WaterLog,
+} from "@dishsense/shared";
 import { hashShareToken } from "./crypto.js";
 
 export interface ShareTokenRecord {
@@ -16,6 +23,7 @@ export interface SharedOwnerProfile {
   recordedTimezone: string;
   pinnedMetrics: readonly MetricKey[];
   goals: GoalsMap;
+  goalHistory?: GoalHistoryEntry[];
   unitPrefs: UnitPrefs;
 }
 

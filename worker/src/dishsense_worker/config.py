@@ -50,6 +50,7 @@ class WorkerConfig:
     usda_api_key: str | None = None
     delete_audio_after_transcribe: bool = True
     cache_db_path: str = "./cache/nutrition_cache.sqlite"
+    usda_local_db_path: str = "./cache/usda.db"
     ignore_game_guard: bool = False
 
     @classmethod
@@ -84,4 +85,6 @@ class WorkerConfig:
                 os.getenv("DELETE_AUDIO_AFTER_TRANSCRIBE"), True
             ),
             cache_db_path=os.getenv("CACHE_DB_PATH", "./cache/nutrition_cache.sqlite"),
+            usda_local_db_path=os.getenv("USDA_LOCAL_DB_PATH", "./cache/usda.db").strip()
+            or "./cache/usda.db",
         )

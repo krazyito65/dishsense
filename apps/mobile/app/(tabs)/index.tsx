@@ -8,6 +8,7 @@ import {
   getLocalDayKey,
   getViewerTimeZone,
   METRIC_LABELS,
+  resolveGoalsForDay,
   shiftDayKey,
   todayLocalDayKey,
   type FoodEntry,
@@ -115,6 +116,12 @@ export default function TodayScreen() {
   const dayWaterLogs = useMemo(
     () => waterLogs.filter((w) => getLocalDayKey(w.loggedAtUtc, tz) === selectedDay),
     [waterLogs, tz, selectedDay],
+  );
+
+  const resolvedGoals = useMemo(
+    () =>
+      profile ? resolveGoalsForDay(selectedDay, profile.goals, profile.goalHistory) : {},
+    [selectedDay, profile],
   );
 
   const dayTotals = useMemo(() => {
@@ -346,7 +353,7 @@ export default function TodayScreen() {
         <View style={styles.cardGrid}>
           {profile.pinnedMetrics.map((metric) => {
             const val = dayTotals[metric];
-            const rule = profile.goals[metric];
+            const rule = resolvedGoals[metric];
             const evalRes = evaluateGoalProgress(metric, val, rule);
             const pct = Math.min(100, Math.round(evalRes.ratio * 100));
             const accent = metricColor(metric, evalRes.status);
