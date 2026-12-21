@@ -11,6 +11,7 @@ from .nutrition_grounding import GroundedFoodCandidate, NutrientValues, _clean_u
 _STOP_WORDS = frozenset(
     {"and", "the", "for", "with", "from", "have", "had", "ate", "some", "half", "side"}
 )
+_COMPONENT_KEYWORDS = ("filling", "seasoning", "mix", "shell", "crust")
 
 
 def _tokenize_fts_query(raw_query: str) -> list[str]:
@@ -99,15 +100,30 @@ def search_local_usda(
     try:
         rows: list[tuple[object, ...]] = []
         search_tokens = list(tokens)
+        fetch_limit = max(limit * 3, 10)
         while search_tokens:
             fts_expr = " ".join(f'"{tok}"*' for tok in search_tokens)
             try:
-                rows = conn.execute(sql, (fts_expr, limit)).fetchall()
+                rows = conn.execute(sql, (fts_expr, fetch_limit)).fetchall()
             except sqlite3.Error:
                 return []
             if rows or len(search_tokens) <= 2:
                 break
             search_tokens.pop()
+
+        query_token_set = set(tokens)
+
+        def _adjusted_score(row: tuple[object, ...]) -> float:
+            score = float(str(row[13]))
+            desc_lower = str(row[2]).lower()
+            for kw in _COMPONENT_KEYWORDS:
+                if kw not in query_token_set and re.search(rf"\b{kw}\b", desc_lower):
+                    score += 2.0
+                    break
+            return score
+
+        rows.sort(key=_adjusted_score)
+        rows = rows[:limit]
 
         candidates: list[GroundedFoodCandidate] = []
         for row in rows:

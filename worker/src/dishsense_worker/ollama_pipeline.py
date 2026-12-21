@@ -36,6 +36,12 @@ CRITICAL RULES:
    - SECOND: Named brands, restaurant chains, or scanned barcodes use branded `[openfoodfacts]` or
      `[usda]` references. NEVER substitute generic `[usda_local]` entries for a named branded
      product unless branded lookup returned no matching product.
+   - Only use branded `[openfoodfacts]` or `[usda]` references when the user named that
+     brand/restaurant, scanned a barcode, or the product is a close match with complete nutrients.
+     NEVER adopt an unmentioned packaged brand whose reference is missing core nutrients (e.g.,
+     `0` sodium, fiber, sugar, saturated fat, or cholesterol on a savory meal); use `[usda_local]`
+     or `source="ollama_estimate"` (`source_ref=null`) with realistic estimates for all 10
+     nutrients instead.
    - THIRD: Generic or homemade dishes use `[usda_local]` references and their listed household
      portions (set source="usda" for `[usda_local]` items in the JSON output).
    - Respect variant qualifiers strictly (e.g., "no salt added", "diet", "zero", "light",
@@ -151,6 +157,13 @@ class MealAnalysisResponse(BaseModel):
         if not self.items and not (self.extracted_water_ml and self.extracted_water_ml > 0):
             raise ValueError("Response must include at least one food item or extracted_water_ml.")
         return self
+
+
+_CONCENTRATED_SODIUM_RE = re.compile(
+    r"\b(salt|soy\s+sauce|tamari|bouillon|broth\s+concentrate|miso\s+paste|"
+    r"fish\s+sauce|oyster\s+sauce|pickle\s+brine|anchov|capers)\b",
+    re.IGNORECASE,
+)
 
 
 def _strip_json_fences(raw: str) -> str:
@@ -458,6 +471,15 @@ class OllamaDishAnalyzer:
                     n.calories = 0.0
                 elif n.calories == 0 and (n.protein_g + n.carbs_g + n.fat_g) >= 2.0:
                     n.calories = float(round(4.0 * n.protein_g + 4.0 * n.carbs_g + 9.0 * n.fat_g))
+                # Guard against 10x sodium hallucinations (e.g. 780 mg emitted as 7800 mg).
+                if (
+                    n.sodium_mg > 4000.0
+                    and not _CONCENTRATED_SODIUM_RE.search(item.name)
+                    and (n.calories < 1200.0 or n.sodium_mg > max(4000.0, n.calories * 6.0))
+                ):
+                    scaled_na = round(n.sodium_mg / 10.0, 1)
+                    if 50.0 <= scaled_na <= 3500.0:
+                        n.sodium_mg = scaled_na
                 cleaned_items.append(item)
             parsed.items = cleaned_items
             # Guard against LLM misreading 3-decimal serving sizes (e.g. '499.792 g' -> 499792 mL).

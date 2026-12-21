@@ -1311,6 +1311,152 @@ def test_receipt_parser_strips_pii_and_extracts_taco_subitems() -> None:
     assert "beef taco" in parsed.dish_queries
     assert "pork taco" in parsed.dish_queries
     assert "lime agua fresca" in parsed.dish_queries
+    assert "Taco Mex" not in parsed.cleaned_text
+    assert "2X BISTEC (taco)" in parsed.cleaned_text
+    assert "3X Al Pastor (taco)" in parsed.cleaned_text
+
+
+def test_usda_local_deprioritizes_taco_filling_behind_whole_taco(tmp_path: Path) -> None:
+    import sqlite3
+
+    from dishsense_worker.usda_local import search_local_usda
+
+    db_path = tmp_path / "usda_test.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE foods (
+                fdc_id INTEGER PRIMARY KEY,
+                source TEXT NOT NULL,
+                description TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT '',
+                calories REAL NOT NULL DEFAULT 0,
+                protein_g REAL NOT NULL DEFAULT 0,
+                carbs_g REAL NOT NULL DEFAULT 0,
+                fat_g REAL NOT NULL DEFAULT 0,
+                fiber_g REAL NOT NULL DEFAULT 0,
+                sugar_g REAL NOT NULL DEFAULT 0,
+                satfat_g REAL NOT NULL DEFAULT 0,
+                sodium_mg REAL NOT NULL DEFAULT 0,
+                cholesterol_mg REAL NOT NULL DEFAULT 0
+            );
+            CREATE TABLE portions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fdc_id INTEGER NOT NULL,
+                description TEXT NOT NULL,
+                grams REAL NOT NULL
+            );
+            CREATE VIRTUAL TABLE foods_fts USING fts5(
+                description,
+                content='foods',
+                content_rowid='fdc_id'
+            );
+            """
+        )
+        rows = [
+            (
+                1,
+                "fndds",
+                "Beef taco filling: beef, cheese, tomato, taco sauce",
+                "Burritos and tacos",
+                181.0,
+                13.0,
+                6.4,
+                11.3,
+                0.9,
+                4.1,
+                5.3,
+                473.0,
+                44.0,
+            ),
+            (
+                2,
+                "fndds",
+                "Taco, corn tortilla, beef, cheese",
+                "Burritos and tacos",
+                249.0,
+                15.5,
+                15.3,
+                13.9,
+                2.1,
+                0.3,
+                4.5,
+                375.0,
+                46.0,
+            ),
+        ]
+        conn.executemany(
+            "INSERT INTO foods VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        conn.execute(
+            "INSERT INTO portions (fdc_id, description, grams) VALUES (1, '1 cup', 204.0)"
+        )
+        conn.execute(
+            "INSERT INTO portions (fdc_id, description, grams) VALUES (2, '1 small/regular', 105.0)"
+        )
+        conn.execute("INSERT INTO foods_fts(foods_fts) VALUES('rebuild')")
+        conn.commit()
+    finally:
+        conn.close()
+
+    beef_hits = search_local_usda("beef taco", db_path, limit=2)
+    assert beef_hits[0].name == "Taco, corn tortilla, beef, cheese"
+    filling_hits = search_local_usda("taco filling", db_path, limit=2)
+    assert filling_hits[0].name.startswith("Beef taco filling")
+
+
+def test_ollama_pipeline_rescales_ten_x_sodium_hallucination() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Chicken Shawarma Pita",
+                    restaurant=None,
+                    portion_description="1 pita",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.85,
+                    nutrients=_req_nutrients(
+                        calories=400.0, protein_g=32.0, carbs_g=38.0, fat_g=13.0, sodium_mg=7800.0
+                    ),
+                ),
+                AnalyzedFoodItem(
+                    name="Orange Chicken",
+                    restaurant=None,
+                    portion_description="1 entree",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.85,
+                    nutrients=_req_nutrients(
+                        calories=490.0, protein_g=25.0, carbs_g=51.0, fat_g=21.0, sodium_mg=1800.0
+                    ),
+                ),
+                AnalyzedFoodItem(
+                    name="Soy Sauce",
+                    restaurant=None,
+                    portion_description="5 tbsp",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.9,
+                    nutrients=_req_nutrients(calories=50.0, protein_g=7.0, sodium_mg=5000.0),
+                ),
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=None,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(description="pita, orange chicken, soy sauce")
+
+    assert res.items[0].nutrients.sodium_mg == 780.0
+    assert res.items[1].nutrients.sodium_mg == 1800.0
+    assert res.items[2].nutrients.sodium_mg == 5000.0
 
 
 def test_process_single_entry_uses_two_pass_visual_grounding_for_photo_only_meal(

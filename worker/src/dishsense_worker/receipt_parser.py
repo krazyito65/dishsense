@@ -347,11 +347,51 @@ def parse_meal_text(
 
         push_query(_normalize_dish_query(line))
 
-    cleaned_text = "\n".join(item_lines)
+    # Drop parent POS container headers (e.g., "1 Taco Mex") followed by counted sub-items
+    # and annotate those sub-items with the inherited dish type so the LLM never double-counts.
+    cleaned_item_lines: list[str] = []
+    active_parent_kw: str | None = None
+    for idx, line in enumerate(item_lines):
+        if _MODIFIER_LINE_RE.match(line) or _is_flavor_or_single_modifier(line):
+            cleaned_item_lines.append(line)
+            continue
+
+        counted = _COUNTED_ITEM_RE.match(line)
+        if counted:
+            if (
+                active_parent_kw
+                and active_parent_kw not in {"combo", "plate", "platter"}
+                and not re.search(rf"\b{re.escape(active_parent_kw)}s?\b", line, re.IGNORECASE)
+            ):
+                cleaned_item_lines.append(f"{line} ({active_parent_kw})")
+            else:
+                cleaned_item_lines.append(line)
+            continue
+
+        qty_pref = _QTY_PREFIX_RE.match(line)
+        if qty_pref:
+            kw = _extract_parent_dish_keyword(qty_pref.group(2))
+            if kw is not None:
+                next_non_mod: str | None = None
+                for nxt in item_lines[idx + 1 :]:
+                    if not _MODIFIER_LINE_RE.match(nxt):
+                        next_non_mod = nxt
+                        break
+                if next_non_mod is not None and _COUNTED_ITEM_RE.match(next_non_mod):
+                    active_parent_kw = kw
+                    continue
+            active_parent_kw = None
+            cleaned_item_lines.append(line)
+            continue
+
+        active_parent_kw = None
+        cleaned_item_lines.append(line)
+
+    cleaned_text = "\n".join(cleaned_item_lines)
     return ParsedReceipt(
         is_receipt=True,
         restaurant=restaurant,
-        cleaned_lines=tuple(item_lines),
+        cleaned_lines=tuple(cleaned_item_lines),
         cleaned_text=cleaned_text,
         dish_queries=tuple(dish_queries[:6]),
     )
