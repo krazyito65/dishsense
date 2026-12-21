@@ -649,8 +649,9 @@ def main() -> None:
         return
 
     logger.info(
-        "DishSense worker started (model=%s, idle=%ss, poll=%ss)",
+        "DishSense worker started (model=%s, vision=%s, idle=%ss, poll=%ss)",
         config.ollama_model,
+        config.effective_vision_model,
         config.idle_threshold_seconds,
         config.poll_interval_seconds,
     )
