@@ -2,6 +2,7 @@ import {
   ALL_METRIC_KEYS,
   flOzToMl,
   formatLocalTime,
+  formatMealHeadline,
   formatSodiumValue,
   formatWaterValue,
   getLocalDayKey,
@@ -513,7 +514,7 @@ export function DashboardPage({
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <p className="truncate text-sm font-semibold text-stone-900 dark:text-stone-50">
-                              {entry.rawInput.text || "Photo / Barcode Meal"}
+                              {formatMealHeadline(entry)}
                             </p>
                             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-500 dark:text-stone-400">
                               <span>{formatLocalTime(entry.loggedAtUtc, viewerTimeZone)}</span>

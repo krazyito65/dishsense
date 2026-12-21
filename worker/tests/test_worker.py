@@ -1194,3 +1194,208 @@ def test_ollama_pipeline_rescales_thousand_x_water_volume() -> None:
         res = analyzer.analyze_meal(description="")
 
     assert res.extracted_water_ml == 499.8
+
+
+def test_receipt_parser_strips_pii_and_extracts_taco_subitems() -> None:
+    from dishsense_worker.receipt_parser import parse_meal_text
+
+    receipt = (
+        "Taqueria Sol\n\n"
+        "100 Main Street\n\n"
+        "Anytown, TX 75000\n\n"
+        "Contact us at:\n\n"
+        "Server:\n\n"
+        "Alex\n\n"
+        "Check #1001-1\n\n"
+        "Ordered:\n\n"
+        "12/20/2026 6:10 pm\n\n"
+        "1 Taco Mex\n\n"
+        "$15.95\n\n"
+        "2X BISTEC\n\n"
+        "3X Al Pastor\n\n"
+        "w/ Everything\n\n"
+        "1 Agua Fresca 32oz\n\n"
+        "$5.98\n\n"
+        "Lime\n\n"
+        "Subtotal\n\n"
+        "$21.93\n\n"
+        "Sales Tax\n\n"
+        "$1.80\n\n"
+        "Total\n\n"
+        "$23.73"
+    )
+    parsed = parse_meal_text(receipt)
+    assert parsed.is_receipt is True
+    assert parsed.restaurant == "Taqueria Sol"
+    for secret_str in (
+        "100 Main",
+        "75000",
+        "Alex",
+        "1001",
+        "15.95",
+        "Subtotal",
+        "Sales Tax",
+        "23.73",
+    ):
+        assert secret_str not in parsed.cleaned_text
+        assert all(secret_str.lower() not in q.lower() for q in parsed.dish_queries)
+    assert "beef taco" in parsed.dish_queries
+    assert "pork taco" in parsed.dish_queries
+    assert "lime agua fresca" in parsed.dish_queries
+
+
+def test_process_single_entry_uses_two_pass_visual_grounding_for_photo_only_meal(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from dishsense_worker import daemon
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+    from dishsense_worker.ollama_pipeline import VisualInspectionResult
+
+    local_queries: list[str] = []
+    seen_analyze_kwargs: dict[str, Any] = {}
+
+    class FakeAnalyzer:
+        def extract_visual_context(
+            self, _paths: list[Path], *, keep_alive: int | str = "30s"
+        ) -> VisualInspectionResult:
+            assert keep_alive == "30s"
+            return VisualInspectionResult(
+                photo_types=["plated_food"],
+                detected_restaurant="Taqueria Sol",
+                dish_queries=["beef corn tortilla taco"],
+                visual_observations="2 small street tacos with double corn tortillas.",
+            )
+
+        def analyze_meal(self, **kwargs: Any) -> MealAnalysisResponse:
+            seen_analyze_kwargs.update(kwargs)
+            return MealAnalysisResponse(
+                items=[
+                    AnalyzedFoodItem(
+                        name="Bistec Tacos",
+                        restaurant="Taqueria Sol",
+                        portion_description="2 street tacos",
+                        source="usda",
+                        source_ref="fdc:999",
+                        confidence=0.9,
+                        nutrients=_req_nutrients(
+                            calories=380, protein_g=26, carbs_g=32, sodium_mg=620
+                        ),
+                    )
+                ],
+                needs_clarification=False,
+                clarifications=[],
+                extracted_water_ml=None,
+                notes=None,
+            )
+
+    def fake_download(_remote: str, local: Path) -> None:
+        local.write_bytes(b"fake-jpeg")
+
+    def fake_local_usda(q: str, _db: Path, *, limit: int = 5) -> list[GroundedFoodCandidate]:
+        local_queries.append(q)
+        return [
+            GroundedFoodCandidate(
+                source="usda_local",
+                source_ref="fdc:999",
+                name="Taco, corn tortilla, beef",
+                serving_description="1 taco = 105 g",
+                nutrients_per_serving=NutrientValues(calories=210, protein_g=12, carbs_g=16),
+            )
+        ]
+
+    monkeypatch.setattr(daemon, "search_local_usda", fake_local_usda)
+    monkeypatch.setattr(daemon, "search_branded_foods", lambda *_a, **_k: [])
+
+    cfg = WorkerConfig(usda_local_db_path=str(tmp_path / "usda.db"))
+    cache = NutritionCache(tmp_path / "cache.sqlite")
+    update, _ = daemon.process_single_entry(
+        {
+            "rawInput": {
+                "text": "",
+                "barcodes": [],
+                "photoPaths": ["users/u1/entries/e1/photo_0.jpg"],
+            }
+        },
+        config=cfg,
+        analyzer=FakeAnalyzer(),  # type: ignore[arg-type]
+        cache=cache,
+        download_blob_fn=fake_download,
+    )
+    assert local_queries == ["beef corn tortilla taco"]
+    assert seen_analyze_kwargs["restaurant"] == "Taqueria Sol"
+    assert "double corn tortillas" in str(seen_analyze_kwargs["visual_observations"])
+    assert seen_analyze_kwargs["keep_alive"] == 0
+    assert update["items"][0]["name"] == "Bistec Tacos"
+
+
+def test_process_single_entry_never_leaks_receipt_pii_to_external_search(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from dishsense_worker import daemon
+
+    local_queries: list[str] = []
+    branded_queries: list[str] = []
+    seen_prompt_kwargs: dict[str, Any] = {}
+
+    class FakeAnalyzer:
+        def analyze_meal(self, **kwargs: Any) -> MealAnalysisResponse:
+            seen_prompt_kwargs.update(kwargs)
+            return MealAnalysisResponse(
+                items=[
+                    AnalyzedFoodItem(
+                        name="Bistec Tacos",
+                        restaurant="Taqueria Sol",
+                        portion_description="2 tacos",
+                        source="ollama_estimate",
+                        source_ref=None,
+                        confidence=0.85,
+                        nutrients=_req_nutrients(calories=420, protein_g=28, carbs_g=30),
+                    )
+                ],
+                needs_clarification=False,
+                clarifications=[],
+                extracted_water_ml=None,
+                notes=None,
+            )
+
+    monkeypatch.setattr(
+        daemon,
+        "search_local_usda",
+        lambda q, *_a, **_k: local_queries.append(q) or [],
+    )
+    monkeypatch.setattr(
+        daemon,
+        "search_branded_foods",
+        lambda q, *_a, **_k: branded_queries.append(q) or [],
+    )
+
+    cfg = WorkerConfig(usda_local_db_path=str(tmp_path / "usda.db"))
+    cache = NutritionCache(tmp_path / "cache.sqlite")
+    receipt = (
+        "Taqueria Sol\n"
+        "100 Main Street\n"
+        "Anytown, TX 75000\n"
+        "Server: Alex\n"
+        "Check #1001\n"
+        "1 Taco Mex\n"
+        "$15.95\n"
+        "2X BISTEC\n"
+        "Subtotal\n"
+        "$15.95\n"
+        "Total\n"
+        "$17.27"
+    )
+    daemon.process_single_entry(
+        {"rawInput": {"text": receipt, "barcodes": [], "photoPaths": []}},
+        config=cfg,
+        analyzer=FakeAnalyzer(),  # type: ignore[arg-type]
+        cache=cache,
+    )
+    all_sent = " | ".join(
+        [*local_queries, *branded_queries, str(seen_prompt_kwargs.get("description", ""))]
+    )
+    for pii in ("100 Main", "75000", "Alex", "1001", "15.95", "Subtotal", "17.27"):
+        assert pii not in all_sent
+    assert seen_prompt_kwargs["is_receipt"] is True
+    assert seen_prompt_kwargs["restaurant"] == "Taqueria Sol"
+    assert "beef taco" in local_queries

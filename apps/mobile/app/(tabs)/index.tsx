@@ -3,6 +3,7 @@ import {
   evaluateGoalProgress,
   flOzToMl,
   formatLocalTime,
+  formatMealHeadline,
   formatSodiumValue,
   formatWaterValue,
   getLocalDayKey,
@@ -543,7 +544,7 @@ export default function TodayScreen() {
                 <View style={styles.mealTop}>
                   <View style={{ flex: 1, gap: 2 }}>
                     <Text style={[styles.mealTitle, { color: colors.textPrimary }]}>
-                      {entry.rawInput.text || "Photo / Barcode Meal"}
+                      {formatMealHeadline(entry)}
                     </Text>
                     <Text style={[styles.mealMeta, { color: colors.textMuted }]}>
                       {entry.mealSlot.toUpperCase()} · {formatLocalTime(entry.loggedAtUtc, tz)}

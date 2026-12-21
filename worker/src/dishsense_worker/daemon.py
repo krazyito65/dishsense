@@ -23,6 +23,7 @@ from .nutrition_grounding import (
     search_branded_foods,
 )
 from .ollama_pipeline import MealAnalysisResponse, OllamaDishAnalyzer, sum_nutrients
+from .receipt_parser import parse_meal_text
 from .time_utils import utc_now_iso
 from .transcriber import transcribe_audio_file
 from .usda_local import search_local_usda
@@ -126,56 +127,124 @@ def process_single_entry(
                 download_blob_fn(str(remote), local_img)
                 local_photos.append(local_img)
 
-        # 3. Nutrition grounding priority:
+        # 3. Receipt pre-parsing (strips PII/boilerplate) + optional 2-pass visual grounding
+        parsed_text = parse_meal_text(
+            description,
+            str(restaurant) if restaurant else None,
+        )
+        effective_restaurant = parsed_text.restaurant
+        prompt_description = parsed_text.cleaned_text
+        dish_queries = list(parsed_text.dish_queries)
+        if audio_transcript and str(audio_transcript).strip():
+            transcript_parsed = parse_meal_text(str(audio_transcript))
+            for tq in transcript_parsed.dish_queries:
+                if tq.lower() not in {q.lower() for q in dish_queries}:
+                    dish_queries.append(tq)
+
+        visual_observations: str | None = None
+        if local_photos and (not dish_queries or not prompt_description.strip()):
+            visual = analyzer.extract_visual_context(local_photos, keep_alive="30s")
+            if visual is not None:
+                visual_observations = visual.visual_observations
+                if not effective_restaurant and visual.detected_restaurant:
+                    effective_restaurant = visual.detected_restaurant.strip() or None
+                existing_q = {q.lower() for q in dish_queries}
+                for vq in visual.dish_queries:
+                    clean_vq = vq.strip()
+                    if clean_vq and clean_vq.lower() not in existing_q:
+                        existing_q.add(clean_vq.lower())
+                        dish_queries.append(clean_vq)
+
+        # 4. Nutrition grounding priority (deduplicated per dish; never sends receipt PII):
         #    (a) user saved custom foods -> (b) dual-source barcodes ->
-        #    (c) offline USDA FTS5 (FNDDS dish bias) -> (d) dual-source branded search
+        #    (c) offline USDA FTS5 per dish -> (d) dual-source branded search on clean queries
         grounded: list[GroundedFoodCandidate] = []
+        seen_refs: set[tuple[str, str]] = set()
+
+        def add_grounded(items: list[GroundedFoodCandidate], cap: int | None = None) -> None:
+            added = 0
+            for item in items:
+                key = (item.source, item.source_ref)
+                if key in seen_refs:
+                    continue
+                seen_refs.add(key)
+                grounded.append(item)
+                added += 1
+                if cap is not None and added >= cap:
+                    break
+
         barcode_codes = [
             str(bc.get("code") if isinstance(bc, dict) else bc).strip()
             for bc in barcodes
             if bc
         ]
         barcode_codes = [code for code in barcode_codes if code]
-        combined_query = " ".join(
-            p for p in [restaurant or "", description, audio_transcript or ""] if p
-        ).strip()
 
         if custom_foods:
-            grounded.extend(
-                match_custom_foods(combined_query, barcode_codes, custom_foods, limit=4)
-            )
+            cf_hits: list[GroundedFoodCandidate] = []
+            cf_queries = [prompt_description, *dish_queries] if prompt_description else dish_queries
+            if not cf_queries:
+                cf_queries = [""]
+            for q in cf_queries:
+                cf_hits.extend(
+                    match_custom_foods(q, barcode_codes, custom_foods, limit=4)
+                )
+            add_grounded(cf_hits, cap=4)
 
         for code in barcode_codes:
             hit = lookup_barcode_dual(code, api_key=config.usda_api_key, cache=cache)
             if hit is not None:
-                grounded.append(hit)
+                add_grounded([hit])
 
-        if combined_query:
-            grounded.extend(
-                search_local_usda(combined_query, Path(config.usda_local_db_path), limit=4)
-            )
-            grounded.extend(
-                search_branded_foods(
-                    combined_query,
+        local_hits_added = 0
+        local_db_path = Path(config.usda_local_db_path)
+        for q in dish_queries[:5]:
+            if local_hits_added >= 6:
+                break
+            hits = search_local_usda(q, local_db_path, limit=2)
+            before = len(grounded)
+            add_grounded(hits, cap=6 - local_hits_added)
+            local_hits_added += len(grounded) - before
+
+        branded_added = 0
+        branded_queries: list[str] = []
+        if effective_restaurant and dish_queries:
+            branded_queries.append(f"{effective_restaurant} {dish_queries[0]}")
+        for q in dish_queries:
+            if len(branded_queries) >= 2:
+                break
+            if q.lower() not in {bq.lower() for bq in branded_queries}:
+                branded_queries.append(q)
+        if not barcode_codes:
+            for bq in branded_queries[:2]:
+                if branded_added >= 4:
+                    break
+                b_hits = search_branded_foods(
+                    bq,
                     api_key=config.usda_api_key,
-                    limit=4,
+                    limit=2,
                     cache=cache,
                 )
-            )
+                before = len(grounded)
+                add_grounded(b_hits, cap=4 - branded_added)
+                branded_added += len(grounded) - before
 
-        # 4. Ollama vision + whole-dish structured analysis
+        # 5. Ollama vision + whole-dish structured analysis (always keep_alive=0 to free VRAM)
         analysis = analyzer.analyze_meal(
-            description=description,
-            restaurant=str(restaurant) if restaurant else None,
+            description=prompt_description,
+            restaurant=effective_restaurant,
             audio_transcript=str(audio_transcript) if audio_transcript else None,
             image_paths=local_photos or None,
             clarification_answers=answered_clarifications or None,
             grounded_candidates=grounded or None,
+            is_receipt=parsed_text.is_receipt,
+            visual_observations=visual_observations,
+            keep_alive=0,
         )
 
     update = build_entry_update_payload(
         analysis,
-        restaurant_hint=str(restaurant) if restaurant else None,
+        restaurant_hint=effective_restaurant,
         has_prior_clarifications=bool(answered_clarifications),
     )
     if audio_transcript:

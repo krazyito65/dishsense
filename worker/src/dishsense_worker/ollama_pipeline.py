@@ -56,6 +56,21 @@ CRITICAL RULES:
    "499.8 g" mean ~500 mL, NOT 499,800 mL).
    (Sweetened beverages like Coke, tea, juice, or shakes DO go in `items`, NOT extracted_water_ml.)
 6. Keep `notes` to at most one short sentence (or null).
+7. POS RECEIPTS & COMBO HEADERS:
+   - Never double-count a combo/plate parent header (e.g., "1 Taco Mex", "1 Taco Plate", "1 Combo")
+     alongside its indented/counted sub-items (e.g., "2X BISTEC", "3X Al Pastor"). Drop the parent
+     container header and emit the sub-items inheriting the dish type (e.g., "Bistec Tacos",
+     "Al Pastor Tacos") INCLUDING tortillas, buns, or wrappers.
+   - Attach modifier lines (e.g., "w/ Everything", "Lime") onto the dish or drink they modify
+     (e.g., "Lime Agua Fresca").
+8. ATTACHED PHOTOS:
+   - Actively inspect EVERY attached image alongside the text:
+     - Nutrition Facts label: transcribe the exact label numbers directly (confidence >= 0.95).
+     - Paper or digital receipt: extract ordered dishes and modifiers using Rule 7 while ignoring
+       addresses, phone numbers, server names, tax, and totals.
+     - Plated food or drinks: cross-check against the text/receipt for tortilla type and count
+       (single vs. double, corn vs. flour), cup size, visible sides/sauces, and portion sizes.
+       Never omit visible tortillas, buns, or sides.
    Return ONLY valid JSON matching the schema."""
 
 
@@ -87,6 +102,28 @@ class AnalyzedFoodItem(BaseModel):
 class ClarificationPrompt(BaseModel):
     question: str = Field(min_length=1)
     options: list[str] = Field(min_length=2, max_length=4)
+
+
+class VisualInspectionResult(BaseModel):
+    """Structured pre-pass extracting dish queries and visual details from attached photos."""
+
+    photo_types: list[
+        Literal["plated_food", "nutrition_label", "receipt", "packaged_product", "other"]
+    ] = Field(default_factory=list)
+    detected_restaurant: str | None = None
+    dish_queries: list[str] = Field(default_factory=list, max_length=6)
+    visual_observations: str | None = Field(default=None, max_length=400)
+
+
+VISION_PREPASS_PROMPT = (
+    "Inspect these meal photos carefully. Identify each photo type "
+    "(plated_food, nutrition_label, receipt, packaged_product, other), "
+    "any visible restaurant or brand name, concise dish/product search queries "
+    "(up to 6, e.g. 'beef corn tortilla taco', 'lime agua fresca' — never include addresses, "
+    "prices, server names, or combo headers like 'Taco Mex'), and concrete visual observations "
+    "(tortilla type/count, cup size, visible sides/sauces, portion sizes, or nutrition facts). "
+    "Return ONLY valid JSON matching the schema."
+)
 
 
 class MealAnalysisResponse(BaseModel):
@@ -146,14 +183,31 @@ def build_user_prompt(
     audio_transcript: str | None = None,
     clarification_answers: list[dict[str, str]] | None = None,
     grounded_candidates: list[GroundedFoodCandidate] | None = None,
+    is_receipt: bool = False,
+    visual_observations: str | None = None,
+    photo_count: int = 0,
 ) -> str:
     sections: list[str] = []
     if description.strip():
-        sections.append(f"Meal description: {description.strip()}")
+        label = (
+            "Parsed restaurant receipt (address/tax/totals stripped; do NOT double-count combo "
+            "headers with sub-items):"
+            if is_receipt
+            else "Meal description:"
+        )
+        sep = "\n" if is_receipt else " "
+        sections.append(f"{label}{sep}{description.strip()}")
     if audio_transcript and audio_transcript.strip():
         sections.append(f"Voice transcript: {audio_transcript.strip()}")
     if restaurant and restaurant.strip():
         sections.append(f"Restaurant / source: {restaurant.strip()}")
+    if photo_count > 0:
+        sections.append(
+            f"Attached photos: {photo_count} image(s) provided. Inspect them per Rule 8 "
+            "(verify tortillas/buns/sides, cup sizes, portion sizes, labels, or receipt items)."
+        )
+    if visual_observations and visual_observations.strip():
+        sections.append(f"Visual photo observations:\n{visual_observations.strip()}")
     if clarification_answers:
         qa_lines = [
             f"- Q: {qa.get('question', '')} | User Answer: {qa.get('answer', '')}"
@@ -249,6 +303,45 @@ class OllamaDishAnalyzer:
             return self._client, False
         return httpx.Client(timeout=self.timeout_seconds), True
 
+    def extract_visual_context(
+        self,
+        image_paths: list[Path],
+        *,
+        keep_alive: int | str = "30s",
+    ) -> VisualInspectionResult | None:
+        """Run a lightweight visual pre-pass to pull dish queries & details from meal photos."""
+        valid_paths = [p for p in image_paths if p.is_file()]
+        if not valid_paths:
+            return None
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "stream": False,
+            "keep_alive": keep_alive,
+            "format": VisualInspectionResult.model_json_schema(),
+            "options": {
+                "temperature": 0.1,
+                "num_predict": 400,
+            },
+            "messages": [
+                {
+                    "role": "user",
+                    "content": VISION_PREPASS_PROMPT,
+                    "images": [encode_image_base64(p) for p in valid_paths],
+                }
+            ],
+        }
+        http, owns = self._http()
+        try:
+            resp = http.post(f"{self.base_url}/api/chat", json=payload)
+            resp.raise_for_status()
+            raw_json = resp.json()["message"]["content"]
+            return VisualInspectionResult.model_validate(json.loads(raw_json))
+        except Exception:
+            return None
+        finally:
+            if owns:
+                http.close()
+
     def analyze_meal(
         self,
         *,
@@ -258,22 +351,29 @@ class OllamaDishAnalyzer:
         image_paths: list[Path] | None = None,
         clarification_answers: list[dict[str, str]] | None = None,
         grounded_candidates: list[GroundedFoodCandidate] | None = None,
+        is_receipt: bool = False,
+        visual_observations: str | None = None,
+        keep_alive: int | str = 0,
     ) -> MealAnalysisResponse:
+        valid_images = [p for p in (image_paths or []) if p.is_file()]
         user_content = build_user_prompt(
             description=description,
             restaurant=restaurant,
             audio_transcript=audio_transcript,
             clarification_answers=clarification_answers,
             grounded_candidates=grounded_candidates,
+            is_receipt=is_receipt,
+            visual_observations=visual_observations,
+            photo_count=len(valid_images),
         )
         user_msg: dict[str, Any] = {"role": "user", "content": user_content}
-        if image_paths:
-            user_msg["images"] = [encode_image_base64(p) for p in image_paths if p.is_file()]
+        if valid_images:
+            user_msg["images"] = [encode_image_base64(p) for p in valid_images]
 
         payload: dict[str, Any] = {
             "model": self.model,
             "stream": False,
-            "keep_alive": 0,
+            "keep_alive": keep_alive,
             "format": MealAnalysisResponse.model_json_schema(),
             "options": {
                 "temperature": 0.1,

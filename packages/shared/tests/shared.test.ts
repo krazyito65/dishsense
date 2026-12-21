@@ -21,6 +21,7 @@ import {
   feetInchesToCm,
   flOzToMl,
   FoodEntrySchema,
+  formatMealHeadline,
   generateShareToken,
   getLocalDayKey,
   getLocalHour,
@@ -498,5 +499,73 @@ describe("Custom Foods, Goal History, Target Calculator & Period Insights", () =
     expect(insights.confidenceSummary.low.count).toBe(1);
     expect(insights.confidenceSummary.lowConfidenceWarning).toBe(true);
     expect(insights.confidenceSummary.lowCoverageWarning).toBe(true);
+  });
+
+  it("formats concise meal headlines for normal text, pasted receipts, photos, and water", () => {
+    const item = (name: string) => ({
+      id: name,
+      name,
+      portionDescription: "1 serving",
+      source: "ollama_estimate" as const,
+      confidence: 0.85,
+      nutrients: emptyNutrientProfile(),
+    });
+
+    // Short text stays verbatim
+    expect(
+      formatMealHeadline({
+        status: "completed",
+        rawInput: { text: "Orange chicken", barcodes: [], photoPaths: [] },
+        items: [item("Orange Chicken")],
+      }),
+    ).toBe("Orange chicken");
+
+    // Completed pasted receipt summarizes parsed items
+    expect(
+      formatMealHeadline({
+        status: "completed",
+        rawInput: {
+          text: "Taqueria Sol\n100 Main St\n2X Bistec\n3X Al Pastor\nTotal $20.00",
+          barcodes: [],
+          photoPaths: [],
+        },
+        items: [item("Bistec Tacos"), item("Al Pastor Tacos"), item("Lime Agua Fresca")],
+      }),
+    ).toBe("Bistec Tacos, Al Pastor Tacos, Lime Agua Fresca");
+
+    // >3 items appends "+N more"
+    expect(
+      formatMealHeadline({
+        status: "completed",
+        rawInput: { text: "", barcodes: [], photoPaths: ["p.jpg"] },
+        items: [item("Eggs"), item("Bacon"), item("Toast"), item("Juice")],
+      }),
+    ).toBe("Eggs, Bacon, Toast, +1 more");
+
+    // Queued multi-line receipt uses first non-empty line
+    expect(
+      formatMealHeadline({
+        status: "queued",
+        rawInput: { text: "\nTaqueria Sol\n2X Bistec", barcodes: [], photoPaths: [] },
+        items: [],
+      }),
+    ).toBe("Taqueria Sol");
+
+    // Water-only & photo-only fallbacks
+    expect(
+      formatMealHeadline({
+        status: "completed",
+        rawInput: { text: "", barcodes: [], photoPaths: [] },
+        items: [],
+        extractedWaterMl: 500,
+      }),
+    ).toBe("Bottled Water");
+    expect(
+      formatMealHeadline({
+        status: "queued",
+        rawInput: { text: "", barcodes: [], photoPaths: ["p.jpg"] },
+        items: [],
+      }),
+    ).toBe("Photo / Barcode Meal");
   });
 });

@@ -819,3 +819,40 @@ export function buildDoctorReportModel(params: {
     ...(insights ? { insights } : {}),
   };
 }
+
+/**
+ * Formats a concise card headline for a meal entry so long pasted receipts
+ * and photo-only meals display parsed dish names instead of raw boilerplate.
+ */
+export function formatMealHeadline(
+  entry: Pick<FoodEntry, "status" | "rawInput" | "items" | "extractedWaterMl">,
+): string {
+  const raw = entry.rawInput.text.trim();
+  const isLongOrMultiline = raw.includes("\n") || raw.length > 90;
+
+  if (entry.status === "completed" && entry.items.length > 0 && (!raw || isLongOrMultiline)) {
+    const names = entry.items.map((item) => item.name.trim()).filter(Boolean);
+    if (names.length > 0) {
+      const shown = names.slice(0, 3);
+      const extra = names.length - shown.length;
+      return extra > 0 ? `${shown.join(", ")}, +${extra} more` : shown.join(", ");
+    }
+  }
+
+  if (raw) {
+    if (raw.includes("\n")) {
+      const firstLine = raw
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean);
+      if (firstLine) return firstLine;
+    }
+    return raw;
+  }
+
+  if (entry.extractedWaterMl !== undefined && entry.extractedWaterMl > 0) {
+    return "Bottled Water";
+  }
+
+  return "Photo / Barcode Meal";
+}

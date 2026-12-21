@@ -28,5 +28,15 @@
     "expect_clarification": false,
     "expect_water_ml_approx": null,
     "min_sodium_mg": 100
+  },
+  {
+    "id": "pos_taco_receipt_no_double_count",
+    "description": "Taqueria Sol\n100 Main St\nAnytown, TX 75000\nServer:\nAlex\nCheck #1001\n1 Taco Mex\n$15.95\n2X BISTEC\n3X Al Pastor\nw/ Everything\n1 Agua Fresca 32oz\n$5.98\nLime\nSubtotal\n$21.93\nSales Tax\n$1.80\nTotal\n$23.73",
+    "restaurant": null,
+    "expect_whole_dish_tokens": ["bistec", "pastor", "agua fresca"],
+    "forbid_split_pairs": [["taco mex", "bistec"]],
+    "expect_clarification": false,
+    "expect_water_ml_approx": null,
+    "min_sodium_mg": 500
   }
 ]
