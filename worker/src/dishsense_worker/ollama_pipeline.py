@@ -5,14 +5,15 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from .nutrition_grounding import GroundedFoodCandidate, NutrientValues
+from .nutrition_grounding import GroundedFoodCandidate, NutrientValues, is_likely_alcoholic
 
 SYSTEM_PROMPT = """You are DishSense, a clinical-grade culinary nutrition analyst.
 
@@ -33,6 +34,7 @@ CRITICAL RULES:
      portions (set source="usda" for `[usda_local]` items in the JSON output).
    - Respect variant qualifiers strictly (e.g., "no salt added", "diet", "zero", "light",
      "in olive oil"). Never copy a 0-calorie Diet/Zero entry for a regular soda.
+   - When using a reference, copy its exact `ref=...` value into `source_ref`. NEVER invent URLs.
    - If no reference matches, set source="ollama_estimate" and source_ref=null.
 3. LABEL CONFLICTS -> CLARIFYING QUESTION:
    - If a chosen branded/barcode reference lists `CONFLICTS` and the user has NOT already answered
@@ -46,8 +48,11 @@ CRITICAL RULES:
    - Regular sugary sodas (e.g., Coca-Cola/Coke, Pepsi, Sprite) have substantial calories AND
      sugar_g (~39g sugar / 140 kcal per 12 fl oz; ~52g sugar / 187 kcal per 16 fl oz).
      Never output 0 sugar_g or 0 calories for a regular soda or sweet sauce when carbs are present.
-5. WATER INTAKE: Do NOT add plain drinking water as an entry in `items`. If the user mentions
-   plain water (e.g., "with 20 oz water"), convert it to milliliters in `extracted_water_ml`.
+5. WATER INTAKE: Do NOT add plain drinking water as an entry in `items`, and NEVER create an
+   item named `extracted_water_ml`. If the user mentions plain water (e.g., "with 20 oz water"),
+   convert it to milliliters in `extracted_water_ml`. If the entry is ONLY plain water (such as a
+   bottled water barcode), set `extracted_water_ml` to the volume in mL and return `items: []`
+   (or a single 0-calorie bottled water item).
    (Sweetened beverages like Coke, tea, juice, or shakes DO go in `items`, NOT extracted_water_ml.)
 6. Keep `notes` to at most one short sentence (or null).
    Return ONLY valid JSON matching the schema."""
@@ -84,11 +89,17 @@ class ClarificationPrompt(BaseModel):
 
 
 class MealAnalysisResponse(BaseModel):
-    items: list[AnalyzedFoodItem] = Field(min_length=1)
+    items: list[AnalyzedFoodItem] = Field(default_factory=list)
     needs_clarification: bool
     clarifications: list[ClarificationPrompt] = Field(max_length=2)
     extracted_water_ml: float | None = Field(ge=0.0)
     notes: str | None = Field(max_length=240)
+
+    @model_validator(mode="after")
+    def _require_food_or_water(self) -> MealAnalysisResponse:
+        if not self.items and not (self.extracted_water_ml and self.extracted_water_ml > 0):
+            raise ValueError("Response must include at least one food item or extracted_water_ml.")
+        return self
 
 
 def encode_image_base64(image_path: Path, max_dim: int = 1280) -> str:
@@ -162,6 +173,8 @@ def build_user_prompt(
             meta_parts: list[str] = [c.source]
             if c.updated:
                 meta_parts.append(f"updated {c.updated}")
+            if c.source_ref:
+                meta_parts.append(f"ref={c.source_ref}")
             header = f"- [{', '.join(meta_parts)}] {c.name}"
             if c.brand:
                 header += f" ({c.brand})"
@@ -279,12 +292,26 @@ class OllamaDishAnalyzer:
             body = resp.json()
             raw_json = body["message"]["content"]
             parsed = MealAnalysisResponse.model_validate(json.loads(raw_json))
-            # Enforce net carbs consistency and prevent impossible 0-kcal macro items
+            # Strip phantom items like "extracted_water_ml" produced on water-only logs.
+            cleaned_items: list[AnalyzedFoodItem] = []
             for item in parsed.items:
+                norm_name = re.sub(r"[^a-z0-9]+", " ", item.name.lower()).strip()
+                if norm_name in {"extracted water ml", "extracted water"}:
+                    continue
                 n = item.nutrients
                 n.net_carbs_g = round(max(0.0, n.carbs_g - n.fiber_g), 1)
-                if n.calories == 0 and (n.protein_g + n.carbs_g + n.fat_g) >= 2.0:
+                if (
+                    n.calories > 15.0
+                    and n.protein_g == 0
+                    and n.carbs_g == 0
+                    and n.fat_g == 0
+                    and not is_likely_alcoholic(item.name, item.restaurant)
+                ):
+                    n.calories = 0.0
+                elif n.calories == 0 and (n.protein_g + n.carbs_g + n.fat_g) >= 2.0:
                     n.calories = float(round(4.0 * n.protein_g + 4.0 * n.carbs_g + 9.0 * n.fat_g))
+                cleaned_items.append(item)
+            parsed.items = cleaned_items
             return parsed
         finally:
             if owns:

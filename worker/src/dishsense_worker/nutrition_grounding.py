@@ -174,13 +174,55 @@ def _has_off_kcal(nutriments: dict[str, Any]) -> bool:
     return False
 
 
-def _extract_off_nutrients(nutriments: dict[str, Any], suffix: str) -> NutrientValues:
+_ALCOHOL_RE = re.compile(
+    r"\b(?:vodka|whiskey|whisky|bourbon|gin|rum|tequila|brandy|cognac|scotch|liqueur|"
+    r"wine|beer|lager|ipa|ale|stout|cider|seltzer|champagne|prosecco|sake|soju|"
+    r"mezcal|schnapps|absinthe|cocktail|margarita|mojito)\b",
+    re.IGNORECASE,
+)
+
+
+def is_likely_alcoholic(
+    name: str,
+    brand: str | None = None,
+    nutriments: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when a product appears to contain alcohol (exempt from 0-macro kcal clamp)."""
+    if nutriments:
+        for key in ("alcohol_100g", "alcohol_serving", "alcohol"):
+            val = nutriments.get(key)
+            if isinstance(val, int | float) and float(val) > 0.5:
+                return True
+    haystack = f"{brand or ''} {name}"
+    return bool(_ALCOHOL_RE.search(haystack))
+
+
+def _extract_off_nutrients(
+    nutriments: dict[str, Any],
+    suffix: str,
+    *,
+    is_alcoholic: bool = False,
+) -> NutrientValues:
     raw_kcal = nutriments.get(f"energy-kcal_{suffix}")
+    raw_kj_explicit = nutriments.get(f"energy-kj_{suffix}")
+    energy_unit = str(nutriments.get("energy_unit") or "").strip().lower()
+    raw_energy_fallback = nutriments.get(f"energy_{suffix}")
+    kj_val: float | None = None
+    if isinstance(raw_kj_explicit, int | float) and raw_kj_explicit >= 0:
+        kj_val = float(raw_kj_explicit)
+    elif (
+        isinstance(raw_energy_fallback, int | float)
+        and raw_energy_fallback >= 0
+        and energy_unit in {"kj", ""}
+    ):
+        kj_val = float(raw_energy_fallback)
+
     if isinstance(raw_kcal, int | float) and raw_kcal >= 0:
         calories = float(raw_kcal)
+    elif kj_val is not None:
+        calories = kj_val / 4.184
     else:
-        raw_kj = nutriments.get(f"energy_{suffix}")
-        calories = float(raw_kj) / 4.184 if isinstance(raw_kj, int | float) and raw_kj >= 0 else 0.0
+        calories = 0.0
 
     sodium_g = _num(nutriments, f"sodium_{suffix}")
     if sodium_g > 0:
@@ -189,13 +231,27 @@ def _extract_off_nutrients(nutriments: dict[str, Any], suffix: str) -> NutrientV
         salt_g = _num(nutriments, f"salt_{suffix}")
         sodium_mg = round(salt_g * SODIUM_MG_PER_GRAM_SALT, 1)
 
+    protein = _num(nutriments, f"proteins_{suffix}")
     carbs = _num(nutriments, f"carbohydrates_{suffix}")
+    fat = _num(nutriments, f"fat_{suffix}")
     fiber = _num(nutriments, f"fiber_{suffix}")
+
+    if not is_alcoholic:
+        macro_kcal = 4.0 * protein + 4.0 * carbs + 9.0 * fat
+        if protein == 0 and carbs == 0 and fat == 0 and calories > 15.0:
+            calories = 0.0
+        elif kj_val is not None:
+            kj_kcal = kj_val / 4.184
+            if abs(calories - macro_kcal) > max(50.0, macro_kcal * 0.5) and abs(
+                kj_kcal - macro_kcal
+            ) < abs(calories - macro_kcal) * 0.5:
+                calories = kj_kcal
+
     return NutrientValues(
         calories=round(calories, 1),
-        protein_g=round(_num(nutriments, f"proteins_{suffix}"), 1),
+        protein_g=round(protein, 1),
         carbs_g=round(carbs, 1),
-        fat_g=round(_num(nutriments, f"fat_{suffix}"), 1),
+        fat_g=round(fat, 1),
         sodium_mg=sodium_mg,
         fiber_g=round(fiber, 1),
         sugar_g=round(_num(nutriments, f"sugars_{suffix}"), 1),
@@ -215,17 +271,24 @@ def parse_openfoodfacts_product(barcode: str, product: dict[str, Any]) -> Ground
     if not isinstance(nutriments, dict):
         nutriments = {}
 
+    clean_code = "".join(ch for ch in barcode if ch.isdigit()) or barcode
+    prod_name = str(product.get("product_name") or f"Barcode {clean_code}").strip()
+    prod_brand = str(product.get("brands")).strip() if product.get("brands") else None
+    alcoholic = is_likely_alcoholic(prod_name, prod_brand, nutriments)
+
     has_100g = "energy-kcal_100g" in nutriments or "energy_100g" in nutriments
     has_serving = "energy-kcal_serving" in nutriments or "proteins_serving" in nutriments
     serving_grams = _opt_pos_float(product.get("serving_quantity"))
     serving_text_raw = str(product.get("serving_size") or "").strip()
 
     per_100g: NutrientValues | None = (
-        _extract_off_nutrients(nutriments, "100g") if has_100g else None
+        _extract_off_nutrients(nutriments, "100g", is_alcoholic=alcoholic) if has_100g else None
     )
 
     if has_serving:
-        nutrients_per_serving = _extract_off_nutrients(nutriments, "serving")
+        nutrients_per_serving = _extract_off_nutrients(
+            nutriments, "serving", is_alcoholic=alcoholic
+        )
         serving_desc = serving_text_raw or (
             f"{int(serving_grams) if serving_grams.is_integer() else f'{serving_grams:.1f}'} g"
             if serving_grams
@@ -243,16 +306,17 @@ def parse_openfoodfacts_product(barcode: str, product: dict[str, Any]) -> Ground
         nutrients_per_serving = per_100g
         serving_desc = "100 g"
     else:
-        nutrients_per_serving = _extract_off_nutrients(nutriments, "100g")
+        nutrients_per_serving = _extract_off_nutrients(
+            nutriments, "100g", is_alcoholic=alcoholic
+        )
         serving_desc = "100 g"
 
-    clean_code = "".join(ch for ch in barcode if ch.isdigit()) or barcode
     return GroundedFoodCandidate(
         source="openfoodfacts",
         source_ref=clean_code,
         upc=normalize_upc(clean_code),
-        name=str(product.get("product_name") or f"Barcode {clean_code}").strip(),
-        brand=str(product.get("brands")).strip() if product.get("brands") else None,
+        name=prod_name,
+        brand=prod_brand,
         serving_description=serving_desc,
         serving_grams=serving_grams,
         nutrients_per_serving=nutrients_per_serving,
@@ -271,7 +335,7 @@ def lookup_barcode_openfoodfacts(
     if len(clean) < 8:
         return None
 
-    cache_key = f"off_v2:{clean}"
+    cache_key = f"off_v3:{clean}"
     if cache is not None:
         cached = cache.get(cache_key)
         if cached is not None:
@@ -335,7 +399,7 @@ def search_openfoodfacts(
     if not cleaned:
         return []
 
-    cache_key = f"off_search_v1:{cleaned.lower()}:{page_size}"
+    cache_key = f"off_search_v2:{cleaned.lower()}:{page_size}"
     if cache is not None:
         cached = cache.get(cache_key)
         if isinstance(cached, list):

@@ -1063,3 +1063,115 @@ def test_process_single_entry_injects_custom_foods_and_conflicts(
     assert update["items"][0]["source"] == "custom"
     assert captured_candidates[0].source == "custom"
     assert captured_candidates[1].conflicts == ["sodium/100g differs (50 vs 90mg)"]
+
+
+def test_off_corrupt_calorie_guard_fixes_water_bottle_and_preserves_alcohol() -> None:
+    water_product = {
+        "product_name": "Bottled Spring Water",
+        "brands": "Ozarka",
+        "serving_size": "499.792 g",
+        "serving_quantity": 499.792,
+        "nutriments": {
+            "carbohydrates_100g": 0,
+            "carbohydrates_serving": 0,
+            "fat_100g": 0,
+            "fat_serving": 0,
+            "proteins_100g": 0,
+            "proteins_serving": 0,
+            "energy-kcal_100g": 117.857142857143,
+            "energy-kcal_serving": 589,
+            "energy-kj_100g": 0,
+            "energy-kj_serving": 0,
+            "energy_100g": 0,
+            "energy_serving": 0,
+            "energy_unit": "kJ",
+        },
+    }
+    parsed_water = parse_openfoodfacts_product("022592007014", water_product)
+    assert parsed_water.nutrients_per_serving.calories == 0.0
+    assert parsed_water.per_100g is not None and parsed_water.per_100g.calories == 0.0
+
+    vodka_product = {
+        "product_name": "Plain Vodka",
+        "brands": "Sample Spirits",
+        "serving_size": "44 mL",
+        "serving_quantity": 44,
+        "nutriments": {
+            "alcohol_100g": 40,
+            "carbohydrates_serving": 0,
+            "fat_serving": 0,
+            "proteins_serving": 0,
+            "energy-kcal_serving": 97,
+            "energy-kcal_100g": 220,
+        },
+    }
+    parsed_vodka = parse_openfoodfacts_product("001112223334", vodka_product)
+    assert parsed_vodka.nutrients_per_serving.calories == 97.0
+
+
+def test_ollama_pipeline_strips_phantom_water_item_clamps_water_kcal_and_passes_ref() -> None:
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+    from dishsense_worker.ollama_pipeline import build_user_prompt
+
+    prompt = build_user_prompt(
+        description="",
+        grounded_candidates=[
+            GroundedFoodCandidate(
+                source="openfoodfacts",
+                source_ref="022592007014",
+                name="Bottled Spring Water",
+                brand="Ozarka",
+                serving_description="499.792 g",
+                nutrients_per_serving=NutrientValues(calories=0.0),
+            )
+        ],
+    )
+    assert "ref=022592007014" in prompt
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Bottled Spring Water (Ozarka)",
+                    restaurant=None,
+                    portion_description="499.792 g",
+                    source="openfoodfacts",
+                    source_ref="022592007014",
+                    confidence=1.0,
+                    nutrients=_req_nutrients(calories=589.0),
+                ),
+                AnalyzedFoodItem(
+                    name="extracted_water_ml",
+                    restaurant=None,
+                    portion_description="499.792 g",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.8,
+                    nutrients=_req_nutrients(calories=0.0),
+                ),
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=499.8,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(description="")
+
+    assert len(res.items) == 1
+    assert res.items[0].name == "Bottled Spring Water (Ozarka)"
+    assert res.items[0].nutrients.calories == 0.0
+    assert res.extracted_water_ml == 499.8
+
+    water_only = MealAnalysisResponse(
+        items=[],
+        needs_clarification=False,
+        clarifications=[],
+        extracted_water_ml=500.0,
+        notes=None,
+    )
+    assert water_only.items == []
+    assert water_only.extracted_water_ml == 500.0
