@@ -18,6 +18,11 @@
   color-scheme: dark;
 }
 
+html,
+body {
+  overflow-x: clip;
+}
+
 .soft-card {
   box-shadow:
     0 1px 2px rgba(28, 25, 23, 0.04),

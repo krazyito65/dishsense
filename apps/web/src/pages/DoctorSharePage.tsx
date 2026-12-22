@@ -65,7 +65,7 @@ export function DoctorSharePage({
       </div>
 
       {/* Create Link Card */}
-      <section className="soft-card rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+      <section className="soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
         <div className="flex items-center gap-2 text-stone-900 dark:text-stone-50">
           <Link2 className="h-4 w-4 text-teal-700 dark:text-teal-400" />
           <h2 className="text-base font-semibold">Create a new share link</h2>
@@ -77,12 +77,12 @@ export function DoctorSharePage({
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder='Who is this for? (e.g. "Dr. Patel — Checkup")'
-            className="rounded-xl border border-stone-200 bg-[#FAF8F5] px-4 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none sm:col-span-6 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+            className="w-full min-w-0 rounded-xl border border-stone-200 bg-[#FAF8F5] px-4 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none sm:col-span-6 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
           />
           <select
             value={expiresDays}
             onChange={(e) => setExpiresDays(e.target.value)}
-            className="rounded-xl border border-stone-200 bg-[#FAF8F5] px-3 py-2.5 text-sm text-stone-800 sm:col-span-3 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+            className="w-full min-w-0 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3 py-2.5 text-sm text-stone-800 sm:col-span-3 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
           >
             <option value="7">Expires in 7 days</option>
             <option value="30">Expires in 30 days</option>
@@ -166,7 +166,7 @@ export function DoctorSharePage({
                   key={link.id}
                   className="soft-card flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-stone-200/80 bg-white p-4 dark:border-stone-800 dark:bg-[#1E1B18]"
                 >
-                  <div className="space-y-1">
+                  <div className="min-w-0 space-y-1">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-semibold text-stone-900 dark:text-stone-50">
                         {link.label}

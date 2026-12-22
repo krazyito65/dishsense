@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, ExternalLink, X } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
 export interface PhotoLightboxProps {
@@ -23,6 +23,15 @@ export function stepLightboxIndex(current: number, delta: number, total: number)
   return (((Math.trunc(current) + Math.trunc(delta)) % total) + total) % total;
 }
 
+export function resolveSwipeDirection(
+  deltaX: number,
+  deltaY: number,
+  threshold = 40,
+): -1 | 0 | 1 {
+  if (Math.abs(deltaX) < threshold || Math.abs(deltaX) <= Math.abs(deltaY)) return 0;
+  return deltaX < 0 ? 1 : -1;
+}
+
 export function PhotoLightbox({
   photos,
   index,
@@ -30,6 +39,7 @@ export function PhotoLightbox({
   onChangeIndex,
   onClose,
 }: PhotoLightboxProps) {
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const isOpen = photos.length > 0 && index >= 0;
   const safeIndex = clampLightboxIndex(index, photos.length);
   const activeUrl = isOpen ? photos[safeIndex] : "";
@@ -71,14 +81,14 @@ export function PhotoLightbox({
 
   return createPortal(
     <div
-      className="no-print animate-fade-in fixed inset-0 z-[60] flex flex-col bg-stone-950/90 backdrop-blur-sm"
+      className="no-print animate-fade-in fixed inset-0 z-[60] flex h-[100dvh] w-full flex-col overflow-hidden bg-stone-950/90 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label={title ? `${title} photos` : "Meal photo viewer"}
     >
       {/* Top Bar */}
-      <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-3 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-6 sm:py-3">
+        <div className="flex min-w-0 items-center gap-2">
           {title && (
             <span className="truncate text-sm font-medium text-stone-100">{title}</span>
           )}
@@ -112,9 +122,27 @@ export function PhotoLightbox({
 
       {/* Center Stage */}
       <div
-        className="relative flex flex-1 items-center justify-center px-4 py-2 sm:px-14"
+        className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden px-3 py-2 sm:px-14"
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose();
+        }}
+        onTouchStart={(e) => {
+          if (!hasMultiple || e.touches.length !== 1) return;
+          const touch = e.touches[0];
+          if (touch) {
+            touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+          }
+        }}
+        onTouchEnd={(e) => {
+          if (!hasMultiple || !touchStartRef.current) return;
+          const touch = e.changedTouches[0];
+          const start = touchStartRef.current;
+          touchStartRef.current = null;
+          if (!touch) return;
+          const dir = resolveSwipeDirection(touch.clientX - start.x, touch.clientY - start.y);
+          if (dir !== 0) {
+            onChangeIndex(stepLightboxIndex(safeIndex, dir, photos.length));
+          }
         }}
       >
         {hasMultiple && (
@@ -122,7 +150,7 @@ export function PhotoLightbox({
             type="button"
             onClick={() => onChangeIndex(stepLightboxIndex(safeIndex, -1, photos.length))}
             aria-label="Previous photo"
-            className="absolute left-3 z-10 rounded-full bg-stone-900/75 p-2.5 text-white ring-1 ring-white/15 transition-colors hover:bg-stone-800 sm:left-5"
+            className="absolute left-2 z-10 rounded-full bg-stone-900/75 p-2 text-white ring-1 ring-white/15 transition-colors hover:bg-stone-800 sm:left-5 sm:p-2.5"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
@@ -131,7 +159,7 @@ export function PhotoLightbox({
         <img
           src={activeUrl}
           alt={imageAlt}
-          className="max-h-[78vh] max-w-[92vw] select-none rounded-2xl object-contain shadow-2xl"
+          className="max-h-full max-w-full select-none rounded-xl object-contain shadow-2xl sm:rounded-2xl"
         />
 
         {hasMultiple && (
@@ -139,7 +167,7 @@ export function PhotoLightbox({
             type="button"
             onClick={() => onChangeIndex(stepLightboxIndex(safeIndex, 1, photos.length))}
             aria-label="Next photo"
-            className="absolute right-3 z-10 rounded-full bg-stone-900/75 p-2.5 text-white ring-1 ring-white/15 transition-colors hover:bg-stone-800 sm:right-5"
+            className="absolute right-2 z-10 rounded-full bg-stone-900/75 p-2 text-white ring-1 ring-white/15 transition-colors hover:bg-stone-800 sm:right-5 sm:p-2.5"
           >
             <ChevronRight className="h-5 w-5" />
           </button>
@@ -149,31 +177,33 @@ export function PhotoLightbox({
       {/* Bottom Thumbnail Strip */}
       {hasMultiple && (
         <div
-          className="flex items-center justify-center gap-2 overflow-x-auto px-4 py-3"
+          className="w-full shrink-0 overflow-x-auto px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2"
           onClick={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
         >
-          {photos.map((url, idx) => (
-            <button
-              key={`${idx}-${url}`}
-              type="button"
-              onClick={() => onChangeIndex(idx)}
-              aria-label={`View photo ${idx + 1} of ${photos.length}`}
-              aria-current={idx === safeIndex ? "true" : undefined}
-              className={`h-12 w-12 shrink-0 overflow-hidden rounded-lg transition-all ${
-                idx === safeIndex
-                  ? "opacity-100 ring-2 ring-teal-400"
-                  : "opacity-60 hover:opacity-100"
-              }`}
-            >
-              <img
-                src={url}
-                alt={`Thumbnail ${idx + 1}`}
-                className="h-full w-full object-cover"
-              />
-            </button>
-          ))}
+          <div className="mx-auto flex w-max items-center gap-2">
+            {photos.map((url, idx) => (
+              <button
+                key={`${idx}-${url}`}
+                type="button"
+                onClick={() => onChangeIndex(idx)}
+                aria-label={`View photo ${idx + 1} of ${photos.length}`}
+                aria-current={idx === safeIndex ? "true" : undefined}
+                className={`h-12 w-12 shrink-0 overflow-hidden rounded-lg transition-all ${
+                  idx === safeIndex
+                    ? "opacity-100 ring-2 ring-teal-400"
+                    : "opacity-60 hover:opacity-100"
+                }`}
+              >
+                <img
+                  src={url}
+                  alt={`Thumbnail ${idx + 1}`}
+                  className="h-full w-full object-cover"
+                />
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>,

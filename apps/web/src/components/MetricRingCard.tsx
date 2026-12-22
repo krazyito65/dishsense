@@ -173,9 +173,9 @@ export function MetricRingCard({ metric, actual, rule, unitPrefs }: MetricRingCa
       : "No daily target";
 
   return (
-    <div className="flex flex-col items-center rounded-2xl border border-stone-200/80 bg-[#FAF8F5]/70 px-3 py-5 text-center transition-colors dark:border-stone-800 dark:bg-[#24201C]/70">
-      <div className="relative flex items-center justify-center" style={{ width: size, height: size }}>
-        <svg width={size} height={size} className="-rotate-90">
+    <div className="flex min-w-0 flex-col items-center rounded-2xl border border-stone-200/80 bg-[#FAF8F5]/70 px-2.5 py-4 text-center transition-colors sm:px-3 sm:py-5 dark:border-stone-800 dark:bg-[#24201C]/70">
+      <div className="relative flex h-24 w-24 items-center justify-center sm:h-28 sm:w-28">
+        <svg viewBox={`0 0 ${size} ${size}`} className="h-full w-full -rotate-90">
           <circle
             cx={size / 2}
             cy={size / 2}
@@ -198,7 +198,7 @@ export function MetricRingCard({ metric, actual, rule, unitPrefs }: MetricRingCa
           />
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center leading-tight">
-          <span className="text-xl font-bold tabular-nums tracking-tight text-stone-900 dark:text-stone-50">
+          <span className="text-lg font-bold tabular-nums tracking-tight text-stone-900 sm:text-xl dark:text-stone-50">
             {formatCenterNumber(metric, actual, unitPrefs)}
           </span>
           <span className="mt-0.5 text-[10px] font-medium text-stone-500 dark:text-stone-400">
@@ -210,7 +210,7 @@ export function MetricRingCard({ metric, actual, rule, unitPrefs }: MetricRingCa
       <div className="mt-3 text-sm font-semibold text-stone-900 dark:text-stone-100">{label}</div>
       <div className="mt-0.5 text-[11px] text-stone-500 dark:text-stone-400">{targetLabel}</div>
       <span
-        className={`mt-2.5 inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ${palette.badgeBg} ${palette.badgeText}`}
+        className={`mt-2.5 inline-flex max-w-full items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium sm:px-2.5 sm:text-[11px] ${palette.badgeBg} ${palette.badgeText}`}
       >
         {statusText}
       </span>

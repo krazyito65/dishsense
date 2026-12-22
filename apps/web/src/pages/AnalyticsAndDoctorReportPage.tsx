@@ -251,11 +251,11 @@ export function AnalyticsAndDoctorReportPage({
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <label className="text-xs font-semibold text-teal-700 dark:text-teal-300">
               Current Period
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <input
                 type="date"
                 value={periodAFrom}
@@ -263,9 +263,9 @@ export function AnalyticsAndDoctorReportPage({
                   setRangePreset("custom");
                   setPeriodAFrom(e.target.value);
                 }}
-                className="flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3 py-2 text-xs text-stone-900 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
+                className="min-w-0 flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-2.5 py-2 text-xs text-stone-900 sm:px-3 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
               />
-              <span className="text-xs text-stone-400">to</span>
+              <span className="shrink-0 text-xs text-stone-400">to</span>
               <input
                 type="date"
                 value={periodATo}
@@ -273,15 +273,15 @@ export function AnalyticsAndDoctorReportPage({
                   setRangePreset("custom");
                   setPeriodATo(e.target.value);
                 }}
-                className="flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3 py-2 text-xs text-stone-900 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
+                className="min-w-0 flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-2.5 py-2 text-xs text-stone-900 sm:px-3 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
               />
             </div>
           </div>
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <label className="text-xs font-semibold text-stone-500 dark:text-stone-400">
               Comparison Period
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <input
                 type="date"
                 value={periodBFrom}
@@ -289,9 +289,9 @@ export function AnalyticsAndDoctorReportPage({
                   setRangePreset("custom");
                   setPeriodBFrom(e.target.value);
                 }}
-                className="flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3 py-2 text-xs text-stone-900 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
+                className="min-w-0 flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-2.5 py-2 text-xs text-stone-900 sm:px-3 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
               />
-              <span className="text-xs text-stone-400">to</span>
+              <span className="shrink-0 text-xs text-stone-400">to</span>
               <input
                 type="date"
                 value={periodBTo}
@@ -299,7 +299,7 @@ export function AnalyticsAndDoctorReportPage({
                   setRangePreset("custom");
                   setPeriodBTo(e.target.value);
                 }}
-                className="flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3 py-2 text-xs text-stone-900 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
+                className="min-w-0 flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-2.5 py-2 text-xs text-stone-900 sm:px-3 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
               />
             </div>
           </div>
@@ -307,10 +307,11 @@ export function AnalyticsAndDoctorReportPage({
       </div>
 
       {/* Period Comparison Table */}
-      <section className="print-card soft-card overflow-x-auto rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+      <section className="print-card soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
         <h2 className="mb-4 text-sm font-semibold text-stone-900 dark:text-stone-50 print:text-stone-900">
           Period Comparison ({report.periodALabel} vs {report.periodBLabel})
         </h2>
+        <div className="overflow-x-auto">
         <table className="w-full min-w-[600px] text-left text-xs">
           <thead className="border-b border-stone-200 text-stone-500 dark:border-stone-800 dark:text-stone-400">
             <tr>
@@ -370,11 +371,12 @@ export function AnalyticsAndDoctorReportPage({
             })}
           </tbody>
         </table>
+        </div>
       </section>
 
       {/* Theme-Aware Charts */}
       <section className="print-card grid gap-4 lg:grid-cols-2">
-        <div className="soft-card rounded-3xl border border-stone-200/80 bg-white p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
+        <div className="soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
           <h3 className="mb-3 text-xs font-semibold text-stone-500 dark:text-stone-400">
             Daily Protein &amp; Carbs (g)
           </h3>
@@ -407,7 +409,7 @@ export function AnalyticsAndDoctorReportPage({
           </div>
         </div>
 
-        <div className="soft-card rounded-3xl border border-stone-200/80 bg-white p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
+        <div className="soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
           <h3 className="mb-3 text-xs font-semibold text-stone-500 dark:text-stone-400">
             Daily {unitPrefs.sodiumDisplay === "salt_g" ? "Salt (g)" : "Sodium (mg)"} &amp; Water (
             {unitPrefs.waterUnit === "fl_oz" ? "fl oz" : "mL"})
@@ -454,7 +456,7 @@ export function AnalyticsAndDoctorReportPage({
 
           <div className="grid gap-4 lg:grid-cols-2">
             {/* Weekday vs Weekend */}
-            <div className="soft-card rounded-3xl border border-stone-200/80 bg-white p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
+            <div className="soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
               <div className="mb-3 flex items-center justify-between">
                 <h3 className="text-xs font-semibold text-stone-500 dark:text-stone-400">
                   Weekday vs. Weekend Averages
@@ -504,7 +506,7 @@ export function AnalyticsAndDoctorReportPage({
             </div>
 
             {/* Meal Timing & Late-Night Share */}
-            <div className="soft-card space-y-4 rounded-3xl border border-stone-200/80 bg-white p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
+            <div className="soft-card min-w-0 space-y-4 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
               <h3 className="text-xs font-semibold text-stone-500 dark:text-stone-400">
                 Meal Timing &amp; Late-Night Share
               </h3>
@@ -542,13 +544,14 @@ export function AnalyticsAndDoctorReportPage({
 
           <div className="grid gap-4 lg:grid-cols-2">
             {/* Top 10 Foods */}
-            <div className="soft-card overflow-x-auto rounded-3xl border border-stone-200/80 bg-white p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
+            <div className="soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
               <h3 className="mb-3 text-xs font-semibold text-stone-500 dark:text-stone-400">
                 Top 10 Foods by Calories
               </h3>
               {report.insights.topFoods.length === 0 ? (
                 <p className="text-xs text-stone-400">No completed meals in this range.</p>
               ) : (
+                <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-stone-100 text-stone-400 dark:border-stone-800">
                     <tr>
@@ -579,11 +582,12 @@ export function AnalyticsAndDoctorReportPage({
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
             </div>
 
             {/* Data Coverage & Confidence */}
-            <div className="soft-card space-y-3 rounded-3xl border border-stone-200/80 bg-white p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
+            <div className="soft-card min-w-0 space-y-3 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
               <h3 className="text-xs font-semibold text-stone-500 dark:text-stone-400">
                 Data Coverage &amp; Confidence
               </h3>
@@ -594,7 +598,7 @@ export function AnalyticsAndDoctorReportPage({
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                <div className="rounded-2xl border border-teal-200/70 bg-teal-50/50 p-3 dark:border-teal-500/20 dark:bg-teal-950/20">
+                <div className="min-w-0 rounded-2xl border border-teal-200/70 bg-teal-50/50 p-2.5 sm:p-3 dark:border-teal-500/20 dark:bg-teal-950/20">
                   <div className="text-[11px] font-medium text-teal-700 dark:text-teal-300">
                     High (≥80%)
                   </div>
@@ -605,7 +609,7 @@ export function AnalyticsAndDoctorReportPage({
                     {report.insights.confidenceSummary.high.count} item(s)
                   </div>
                 </div>
-                <div className="rounded-2xl border border-amber-200/70 bg-amber-50/50 p-3 dark:border-amber-500/20 dark:bg-amber-950/20">
+                <div className="min-w-0 rounded-2xl border border-amber-200/70 bg-amber-50/50 p-2.5 sm:p-3 dark:border-amber-500/20 dark:bg-amber-950/20">
                   <div className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
                     Medium
                   </div>
@@ -616,7 +620,7 @@ export function AnalyticsAndDoctorReportPage({
                     {report.insights.confidenceSummary.medium.count} item(s)
                   </div>
                 </div>
-                <div className="rounded-2xl border border-stone-200 bg-stone-50 p-3 dark:border-stone-700 dark:bg-stone-900">
+                <div className="min-w-0 rounded-2xl border border-stone-200 bg-stone-50 p-2.5 sm:p-3 dark:border-stone-700 dark:bg-stone-900">
                   <div className="text-[11px] font-medium text-stone-600 dark:text-stone-300">
                     Low (&lt;50%)
                   </div>
@@ -651,10 +655,11 @@ export function AnalyticsAndDoctorReportPage({
       )}
 
       {/* Daily Totals Table */}
-      <section className="print-card soft-card overflow-x-auto rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+      <section className="print-card soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
         <h2 className="mb-4 text-sm font-semibold text-stone-900 dark:text-stone-50 print:text-stone-900">
           Daily Totals
         </h2>
+        <div className="overflow-x-auto">
         <table className="w-full min-w-[640px] text-left text-xs">
           <thead className="border-b border-stone-200 text-stone-500 dark:border-stone-800 dark:text-stone-400">
             <tr>
@@ -709,6 +714,7 @@ export function AnalyticsAndDoctorReportPage({
             ))}
           </tbody>
         </table>
+        </div>
       </section>
     </div>
   );

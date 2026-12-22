@@ -275,8 +275,8 @@ export function DashboardPage({
       </div>
 
       {/* Hero Rings Card + Prominent Drawer Triggers */}
-      <section className="soft-card rounded-3xl border border-stone-200/80 bg-white p-5 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+      <section className="soft-card rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 sm:mb-5">
           <div>
             <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
               Daily Summary
@@ -286,35 +286,35 @@ export function DashboardPage({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleQuickBottle()}
-              className="rounded-full border border-sky-200 bg-sky-50/70 px-3.5 py-2 text-xs font-semibold text-sky-700 transition-colors hover:bg-sky-100 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300 dark:hover:bg-sky-500/20"
+              className="rounded-full border border-sky-200 bg-sky-50/70 px-3 py-1.5 text-xs font-semibold text-sky-700 transition-colors hover:bg-sky-100 sm:px-3.5 sm:py-2 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300 dark:hover:bg-sky-500/20"
             >
               +16 oz
             </button>
             <button
               type="button"
               onClick={() => setWaterDrawerOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-white px-4 py-2 text-sm font-semibold text-sky-700 shadow-xs transition-all hover:border-sky-400 hover:bg-sky-50 dark:border-sky-500/40 dark:bg-[#24201C] dark:text-sky-300 dark:hover:bg-sky-500/15"
+              className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-white px-3 py-1.5 text-xs font-semibold text-sky-700 shadow-xs transition-all hover:border-sky-400 hover:bg-sky-50 sm:px-4 sm:py-2 sm:text-sm dark:border-sky-500/40 dark:bg-[#24201C] dark:text-sky-300 dark:hover:bg-sky-500/15"
             >
-              <Droplets className="h-4 w-4" />
+              <Droplets className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               Water
             </button>
             <button
               type="button"
               onClick={() => openLogForSlot("lunch")}
-              className="inline-flex items-center gap-1.5 rounded-full bg-teal-700 px-5 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-teal-800 active:scale-[0.99] dark:bg-teal-600 dark:hover:bg-teal-500"
+              className="inline-flex items-center gap-1.5 rounded-full bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-all hover:bg-teal-800 active:scale-[0.99] sm:px-5 sm:py-2 sm:text-sm dark:bg-teal-600 dark:hover:bg-teal-500"
             >
-              <Plus className="h-4 w-4" />
+              <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               Log Food
             </button>
           </div>
         </div>
 
-        <div className={`grid gap-3.5 ${gridColsClass}`}>
+        <div className={`grid gap-2.5 sm:gap-3.5 ${gridColsClass}`}>
           {profile.pinnedMetrics.map((metric) => (
             <MetricRingCard
               key={metric}
@@ -439,7 +439,7 @@ export function DashboardPage({
                       placeholder="Or type a short answer..."
                       value={replyDrafts[q.id] ?? ""}
                       onChange={(e) => setReplyDrafts((d) => ({ ...d, [q.id]: e.target.value }))}
-                      className="flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3.5 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+                      className="min-w-0 flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3.5 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
                     />
                     <button
                       type="button"
@@ -495,7 +495,7 @@ export function DashboardPage({
             return (
               <div
                 key={group.id}
-                className="soft-card flex flex-col rounded-3xl border border-stone-200/80 bg-white p-5 dark:border-stone-800 dark:bg-[#1E1B18]"
+                className="soft-card flex min-w-0 flex-col rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]"
               >
                 <div className="flex items-center justify-between gap-2 pb-3">
                   <div>
@@ -525,15 +525,15 @@ export function DashboardPage({
                     <p className="mt-2 text-xs text-stone-400">{group.emptyHint}</p>
                   </div>
                 ) : (
-                  <div className="space-y-3">
+                  <div className="min-w-0 space-y-3">
                     {slotEntries.map((entry) => (
                       <div
                         key={entry.id}
-                        className="rounded-2xl border border-stone-200/70 bg-[#FAF8F5] p-3.5 dark:border-stone-800 dark:bg-[#24201C]"
+                        className="min-w-0 rounded-2xl border border-stone-200/70 bg-[#FAF8F5] p-3 sm:p-3.5 dark:border-stone-800 dark:bg-[#24201C]"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold text-stone-900 dark:text-stone-50">
+                          <div className="min-w-0 flex-1">
+                            <p className="line-clamp-2 break-words text-sm font-semibold text-stone-900 sm:line-clamp-1 dark:text-stone-50">
                               {formatMealHeadline(entry)}
                             </p>
                             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-500 dark:text-stone-400">
@@ -654,7 +654,7 @@ export function DashboardPage({
                         </div>
 
                         {entry.photoUrls && entry.photoUrls.length > 0 && (
-                          <div className="mt-2.5 flex gap-2 overflow-x-auto">
+                          <div className="mt-2.5 flex max-w-full gap-2 overflow-x-auto pb-1">
                             {entry.photoUrls.map((url, idx) => {
                               const headline = formatMealHeadline(entry);
                               const total = entry.photoUrls!.length;
@@ -702,13 +702,13 @@ export function DashboardPage({
                           )}
 
                         {entry.items.length > 0 && (
-                          <div className="mt-2.5 divide-y divide-stone-200/70 rounded-xl bg-white px-3 py-1 dark:divide-stone-800 dark:bg-[#1E1B18]">
+                          <div className="mt-2.5 min-w-0 divide-y divide-stone-200/70 rounded-xl bg-white px-3 py-1 dark:divide-stone-800 dark:bg-[#1E1B18]">
                             {entry.items.map((item) => (
                               <div
                                 key={item.id}
-                                className="flex flex-wrap items-center justify-between gap-1.5 py-2 text-xs"
+                                className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 py-2 text-xs"
                               >
-                                <div className="min-w-0">
+                                <div className="min-w-0 flex-1 break-words">
                                   <span className="font-medium text-stone-800 dark:text-stone-100">
                                     {item.name}
                                   </span>
@@ -719,7 +719,7 @@ export function DashboardPage({
                                     {friendlySourceLabel(item.source)}
                                   </span>
                                 </div>
-                                <div className="flex flex-wrap gap-2.5 tabular-nums text-[11px] text-stone-600 dark:text-stone-300">
+                                <div className="flex flex-wrap gap-x-2.5 gap-y-1 tabular-nums text-[11px] text-stone-600 dark:text-stone-300">
                                   <span>{Math.round(item.nutrients.calories)} calories</span>
                                   <span className="font-medium text-teal-700 dark:text-teal-300">
                                     {item.nutrients.protein_g}g protein

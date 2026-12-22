@@ -160,7 +160,7 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
       )}
 
       {/* Enrollment Mode */}
-      <section className="soft-card space-y-4 rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+      <section className="soft-card min-w-0 space-y-4 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-teal-700 dark:text-teal-400" />
@@ -224,7 +224,7 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
       </section>
 
       {/* Pre-Approve Invite */}
-      <section className="soft-card space-y-4 rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+      <section className="soft-card min-w-0 space-y-4 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
         <div className="flex items-center gap-2">
           <UserPlus className="h-4 w-4 text-teal-700 dark:text-teal-400" />
           <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
@@ -238,7 +238,7 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
             value={inviteEmail}
             onChange={(e) => setInviteEmail(e.target.value)}
             placeholder="person@example.com"
-            className="min-w-[220px] flex-1 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
+            className="w-full min-w-0 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 sm:w-auto sm:min-w-[220px] sm:flex-1 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
           />
           <select
             value={inviteRole}
@@ -253,7 +253,7 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
             value={inviteNote}
             onChange={(e) => setInviteNote(e.target.value)}
             placeholder="Note (optional)"
-            className="w-44 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
+            className="w-full min-w-0 rounded-xl border border-stone-200 bg-[#FAF8F5] px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 sm:w-44 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
           />
           <button
             type="button"
@@ -312,7 +312,7 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
       </section>
 
       {/* Data Maintenance — Zero-Knowledge Backfill */}
-      <section className="soft-card space-y-4 rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+      <section className="soft-card min-w-0 space-y-4 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -373,7 +373,7 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
       </section>
 
       {/* Account Directory */}
-      <section className="soft-card space-y-4 rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+      <section className="soft-card min-w-0 space-y-4 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Shield className="h-4 w-4 text-teal-700 dark:text-teal-400" />
@@ -403,7 +403,7 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
                 key={acc.uid}
                 className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200/80 bg-[#FAF8F5] p-4 text-xs dark:border-stone-800 dark:bg-[#24201C]"
               >
-                <div className="space-y-0.5">
+                <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold text-stone-900 dark:text-stone-50">
                       {acc.displayName || acc.email || acc.uid}
@@ -424,7 +424,7 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
                       {acc.role}
                     </span>
                   </div>
-                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                  <p className="break-all text-[11px] text-stone-500 dark:text-stone-400">
                     {acc.email ?? "No email"} · Joined{" "}
                     {formatLocalDateTime(acc.createdAtUtc, viewerTimeZone)}
                   </p>

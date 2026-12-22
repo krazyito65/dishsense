@@ -183,7 +183,7 @@ export function LogFoodDrawer({
                 key={slot.id}
                 type="button"
                 onClick={() => setMealSlot(slot.id)}
-                className={`rounded-xl py-2 text-xs font-semibold transition-all ${
+                className={`min-w-0 rounded-xl px-1 py-2 text-xs font-semibold transition-all ${
                   mealSlot === slot.id
                     ? "bg-white text-stone-900 shadow-sm dark:bg-[#2A2622] dark:text-stone-50"
                     : "text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100"
@@ -293,7 +293,7 @@ export function LogFoodDrawer({
           )}
 
           {photoFiles.length > 0 && (
-            <div className="flex flex-wrap gap-2.5 pt-1">
+            <div className="flex max-w-full flex-wrap gap-2.5 pt-1">
               {photoFiles.map((file, idx) => {
                 const previewUrl = photoPreviewUrls[idx];
                 return (

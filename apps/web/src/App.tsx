@@ -416,7 +416,7 @@ export function App() {
   ];
 
   return (
-    <div className="flex min-h-screen bg-[#FAF8F5] text-stone-900 dark:bg-[#141210] dark:text-stone-100">
+    <div className="flex min-h-screen min-h-[100dvh] w-full bg-[#FAF8F5] text-stone-900 dark:bg-[#141210] dark:text-stone-100">
       {/* Desktop Left Sidebar */}
       <aside className="no-print sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-stone-200/80 bg-white px-4 py-6 lg:flex dark:border-stone-800 dark:bg-[#1A1714]">
         <div className="flex items-center gap-3 px-2">
@@ -557,7 +557,7 @@ export function App() {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Compact Mobile Top Header */}
-        <header className="no-print sticky top-0 z-20 flex items-center justify-between border-b border-stone-200/80 bg-white/95 px-4 py-3 backdrop-blur lg:hidden dark:border-stone-800 dark:bg-[#1A1714]/95">
+        <header className="no-print sticky top-0 z-20 flex w-full items-center justify-between border-b border-stone-200/80 bg-white/95 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur lg:hidden dark:border-stone-800 dark:bg-[#1A1714]/95">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-teal-700 text-white">
               <UtensilsCrossed className="h-4 w-4" />
@@ -576,7 +576,7 @@ export function App() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 pb-24 sm:px-6 lg:py-8 lg:pb-10">
+        <main className="mx-auto w-full min-w-0 max-w-5xl flex-1 px-3.5 py-5 pb-24 sm:px-6 lg:py-8 lg:pb-10">
           {activeTab === "today" && (
             <DashboardPage
               profile={profile}
@@ -633,7 +633,7 @@ export function App() {
       </div>
 
       {/* Mobile Bottom Tab Bar */}
-      <nav className="no-print fixed inset-x-0 bottom-0 z-20 flex items-center justify-around border-t border-stone-200 bg-white/95 px-2 py-2 backdrop-blur lg:hidden dark:border-stone-800 dark:bg-[#1A1714]/95">
+      <nav className="no-print fixed inset-x-0 bottom-0 z-20 flex items-center justify-around border-t border-stone-200 bg-white/95 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur lg:hidden dark:border-stone-800 dark:bg-[#1A1714]/95">
         {navItems.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;
           return (

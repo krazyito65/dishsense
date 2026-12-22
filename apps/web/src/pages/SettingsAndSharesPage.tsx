@@ -259,7 +259,7 @@ export function SettingsAndSharesPage({
       </div>
 
       {/* Internal Section Tabs */}
-      <div className="inline-flex flex-wrap gap-1 rounded-2xl border border-stone-200 bg-white p-1 shadow-xs dark:border-stone-800 dark:bg-[#1E1B18]">
+      <div className="flex w-full flex-wrap gap-1 rounded-2xl border border-stone-200 bg-white p-1 shadow-xs sm:inline-flex sm:w-auto dark:border-stone-800 dark:bg-[#1E1B18]">
         {(
           [
             { id: "goals", label: "Nutrition Goals", icon: SlidersHorizontal },
@@ -276,7 +276,7 @@ export function SettingsAndSharesPage({
               setSection(id);
               setStatusMsg(null);
             }}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-all ${
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all sm:px-4 sm:py-2 ${
               section === id
                 ? "bg-teal-700 text-white shadow-xs dark:bg-teal-600"
                 : "text-stone-600 hover:bg-stone-100 hover:text-stone-900 dark:text-stone-300 dark:hover:bg-stone-800"
@@ -295,7 +295,7 @@ export function SettingsAndSharesPage({
       )}
 
       {section === "goals" && (
-        <section className="soft-card space-y-6 rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+        <section className="soft-card min-w-0 space-y-6 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
@@ -587,7 +587,7 @@ export function SettingsAndSharesPage({
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="flex items-center justify-between rounded-2xl border border-stone-200 bg-[#FAF8F5] px-4 py-3 text-xs dark:border-stone-800 dark:bg-[#24201C]">
+            <label className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-[#FAF8F5] px-4 py-3 text-xs dark:border-stone-800 dark:bg-[#24201C]">
               <span className="font-medium text-stone-700 dark:text-stone-200">Water unit</span>
               <select
                 value={draftProfile.unitPrefs.waterUnit}
@@ -606,7 +606,7 @@ export function SettingsAndSharesPage({
                 <option value="ml">Milliliters (mL)</option>
               </select>
             </label>
-            <label className="flex items-center justify-between rounded-2xl border border-stone-200 bg-[#FAF8F5] px-4 py-3 text-xs dark:border-stone-800 dark:bg-[#24201C]">
+            <label className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-[#FAF8F5] px-4 py-3 text-xs dark:border-stone-800 dark:bg-[#24201C]">
               <span className="font-medium text-stone-700 dark:text-stone-200">
                 Salt / sodium display
               </span>
@@ -770,7 +770,7 @@ export function SettingsAndSharesPage({
       )}
 
       {section === "my_foods" && (
-        <section className="soft-card space-y-5 rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+        <section className="soft-card min-w-0 space-y-5 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
@@ -1013,7 +1013,7 @@ export function SettingsAndSharesPage({
       )}
 
       {section === "activity_log" && (
-        <section className="soft-card space-y-4 rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+        <section className="soft-card min-w-0 space-y-4 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
@@ -1140,7 +1140,7 @@ export function SettingsAndSharesPage({
                         )}
                       </button>
                       {open && (
-                        <pre className="mt-2.5 max-h-64 overflow-auto rounded-xl bg-stone-950 p-3 font-mono text-[10px] leading-relaxed text-stone-100">
+                        <pre className="mt-2.5 max-h-64 max-w-full overflow-auto rounded-xl bg-stone-950 p-3 font-mono text-[10px] leading-relaxed text-stone-100">
                           {JSON.stringify(ev.payload, null, 2)}
                         </pre>
                       )}
@@ -1154,7 +1154,7 @@ export function SettingsAndSharesPage({
       )}
 
       {section === "accounts" && (
-        <section className="soft-card space-y-4 rounded-3xl border border-stone-200/80 bg-white p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+        <section className="soft-card min-w-0 space-y-4 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
           <div>
             <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
               Connected Sign-In Methods
@@ -1217,7 +1217,7 @@ export function SettingsAndSharesPage({
       )}
 
       {section === "danger" && (
-        <section className="rounded-3xl border border-rose-200 bg-rose-50/70 p-6 space-y-4 dark:border-rose-500/30 dark:bg-rose-950/20">
+        <section className="min-w-0 space-y-4 rounded-3xl border border-rose-200 bg-rose-50/70 p-4 sm:p-6 dark:border-rose-500/30 dark:bg-rose-950/20">
           <div className="flex items-center gap-2 text-rose-700 dark:text-rose-300">
             <ShieldAlert className="h-5 w-5" />
             <h2 className="text-base font-semibold">Delete Account</h2>
@@ -1233,7 +1233,7 @@ export function SettingsAndSharesPage({
               value={deleteConfirmText}
               onChange={(e) => setDeleteConfirmText(e.target.value)}
               placeholder='Type "DELETE" to confirm'
-              className="w-56 rounded-xl border border-rose-300 bg-white px-3.5 py-2 text-xs text-stone-900 placeholder:text-stone-400 dark:border-rose-500/40 dark:bg-stone-950 dark:text-white"
+              className="w-full rounded-xl border border-rose-300 bg-white px-3.5 py-2 text-xs text-stone-900 placeholder:text-stone-400 sm:w-56 dark:border-rose-500/40 dark:bg-stone-950 dark:text-white"
             />
             <button
               type="button"

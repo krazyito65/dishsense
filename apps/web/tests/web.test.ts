@@ -1,7 +1,11 @@
 import { hasAcceptedCurrentDisclaimer } from "@dishsense/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OAUTH_PROVIDER_REGISTRY } from "../src/auth/AuthProviderRegistry.js";
-import { clampLightboxIndex, stepLightboxIndex } from "../src/components/PhotoLightbox.js";
+import {
+  clampLightboxIndex,
+  resolveSwipeDirection,
+  stepLightboxIndex,
+} from "../src/components/PhotoLightbox.js";
 import {
   acceptCurrentDisclaimer,
   addWaterLog,
@@ -409,5 +413,14 @@ describe("Web Helpers, Demo Sandbox & Admin Governance", () => {
     expect(stepLightboxIndex(7, 1, 8)).toBe(0);
     expect(stepLightboxIndex(0, -1, 8)).toBe(7);
     expect(stepLightboxIndex(3, 2, 8)).toBe(5);
+  });
+
+  it("resolves horizontal lightbox touch swipes and ignores short or vertical drags", () => {
+    expect(resolveSwipeDirection(-80, 10)).toBe(1);
+    expect(resolveSwipeDirection(80, -12)).toBe(-1);
+    expect(resolveSwipeDirection(-30, 5)).toBe(0);
+    expect(resolveSwipeDirection(20, 0)).toBe(0);
+    expect(resolveSwipeDirection(-50, 90)).toBe(0);
+    expect(resolveSwipeDirection(60, -60)).toBe(0);
   });
 });
