@@ -98,7 +98,10 @@ CRITICAL RULES:
    - Actively inspect EVERY attached image alongside the text:
      - Nutrition Facts label: transcribe the exact label numbers directly (confidence >= 0.95).
      - Paper or digital receipt: extract ordered dishes and modifiers using Rule 7 while ignoring
-       addresses, phone numbers, server names, tax, and totals.
+       addresses, phone numbers, server names, tax, and totals. If the receipt or delivery-app
+       screenshot shows a larger order count (e.g., `2x #9 Italian Night Club`) but the user's
+       text specifies a different amount eaten (e.g., `"1 lettuce wrap sandwich"`, `"only ate 1"`),
+       ALWAYS log the quantity the user states they ate.
      - Plated food or drinks: treat the photo as ground truth for portion size and visible
        ingredients — cross-check against the text/receipt for tortilla type and count (single vs.
        double, corn vs. flour), cup size, visible sides/sauces, and portion sizes. Small street

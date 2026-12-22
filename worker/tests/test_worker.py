@@ -1957,6 +1957,105 @@ def test_ollama_pipeline_deterministically_scales_grounded_nutrients_in_python()
     assert res.items[2].nutrients.calories == 0.0
 
 
+def test_brand_matches_rejects_brandless_off_when_restaurant_is_known() -> None:
+    from dishsense_worker.nutrition_grounding import (
+        GroundedFoodCandidate,
+        NutrientValues,
+        brand_matches_user_input,
+    )
+
+    generic_wrap = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="40232081873",
+        name="Lettuce wrap",
+        brand=None,
+        serving_description="1 wrap",
+        nutrients_per_serving=NutrientValues(calories=110.0, protein_g=3.0),
+    )
+    jj_unwich = generic_wrap.model_copy(
+        update={"name": "Jimmy John's #9 Italian Night Club Unwich"}
+    )
+
+    assert (
+        brand_matches_user_input(generic_wrap, "1 lettuce wrap sandwich", "Jimmy John's") is False
+    )
+    assert brand_matches_user_input(jj_unwich, "1 lettuce wrap sandwich", "Jimmy John's") is True
+    assert brand_matches_user_input(generic_wrap, "1 lettuce wrap sandwich", None) is True
+
+
+def test_process_single_entry_merges_visual_queries_for_short_note_with_order_screenshot(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from dishsense_worker import daemon
+    from dishsense_worker.ollama_pipeline import VisualInspectionResult
+
+    branded_queries: list[str] = []
+
+    class FakeAnalyzer:
+        model = "gemma3:12b"
+        vision_model = "qwen3.5:9b"
+
+        def extract_visual_context(
+            self, _paths: list[Path], *, keep_alive: int | str = 0
+        ) -> VisualInspectionResult:
+            assert keep_alive == 0
+            return VisualInspectionResult(
+                photo_types=["plated_food", "receipt"],
+                detected_restaurant="Jimmy John's",
+                dish_queries=["#9 Italian Night Club Unwich"],
+                visual_observations="2x ordered on app screenshot; 1 lettuce-wrapped sandwich.",
+            )
+
+        def analyze_meal(self, **kwargs: Any) -> MealAnalysisResponse:
+            return MealAnalysisResponse(
+                items=[
+                    AnalyzedFoodItem(
+                        name="#9 Italian Night Club Unwich",
+                        restaurant="Jimmy John's",
+                        portion_description="1 Unwich",
+                        source="ollama_estimate",
+                        source_ref=None,
+                        confidence=0.9,
+                        nutrients=_req_nutrients(
+                            calories=580, protein_g=35, carbs_g=11, fat_g=44, sodium_mg=2140
+                        ),
+                    )
+                ],
+                needs_clarification=False,
+                clarifications=[],
+                extracted_water_ml=None,
+                notes=None,
+            )
+
+    monkeypatch.setattr(daemon, "search_local_usda", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        daemon,
+        "search_branded_foods",
+        lambda q, *_a, **_k: branded_queries.append(q) or [],
+    )
+
+    cfg = WorkerConfig(usda_local_db_path=str(tmp_path / "missing.db"))
+    cache = NutritionCache(tmp_path / "cache.sqlite")
+    daemon.process_single_entry(
+        {
+            "rawInput": {
+                "text": "1 lettuce wrap sandwich",
+                "barcodes": [],
+                "photoPaths": [
+                    "users/u1/entries/e1/photo_0.jpg",
+                    "users/u1/entries/e1/photo_1.jpg",
+                ],
+            }
+        },
+        config=cfg,
+        analyzer=FakeAnalyzer(),  # type: ignore[arg-type]
+        cache=cache,
+        download_blob_fn=lambda _r, local: local.write_bytes(b"fake-jpg"),
+    )
+
+    assert "Jimmy John's #9 Italian Night Club Unwich" in branded_queries
+
+
 def test_process_single_entry_uses_two_pass_visual_grounding_for_photo_only_meal(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

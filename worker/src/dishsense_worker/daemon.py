@@ -159,13 +159,34 @@ def process_single_entry(
                 visual_observations = visual.visual_observations
                 if not effective_restaurant and visual.detected_restaurant:
                     effective_restaurant = visual.detected_restaurant.strip() or None
-                if not dish_queries or len(prompt_description.strip().split()) <= 2:
-                    existing_q = {q.lower() for q in dish_queries}
+                is_short_note = len(prompt_description.strip().split()) <= 6
+                should_merge_visual = not parsed_text.is_receipt and (
+                    not dish_queries
+                    or is_short_note
+                    or bool(visual.detected_restaurant)
+                    or "receipt" in visual.photo_types
+                    or "nutrition_label" in visual.photo_types
+                )
+                if should_merge_visual:
+                    visual_clean: list[str] = []
+                    seen_v: set[str] = set()
                     for vq in visual.dish_queries:
                         clean_vq = vq.strip()
-                        if clean_vq and clean_vq.lower() not in existing_q:
-                            existing_q.add(clean_vq.lower())
-                            dish_queries.append(clean_vq)
+                        if clean_vq and clean_vq.lower() not in seen_v:
+                            seen_v.add(clean_vq.lower())
+                            visual_clean.append(clean_vq)
+                    if visual_clean and visual.detected_restaurant and is_short_note:
+                        merged_q = list(visual_clean)
+                        for q in dish_queries:
+                            if q.lower() not in {m.lower() for m in merged_q}:
+                                merged_q.append(q)
+                        dish_queries = merged_q
+                    else:
+                        existing_q = {q.lower() for q in dish_queries}
+                        for clean_vq in visual_clean:
+                            if clean_vq.lower() not in existing_q:
+                                existing_q.add(clean_vq.lower())
+                                dish_queries.append(clean_vq)
 
         # 4. Nutrition grounding priority (deduplicated per dish; never sends receipt PII):
         #    (a) user saved custom foods -> (b) dual-source barcodes ->

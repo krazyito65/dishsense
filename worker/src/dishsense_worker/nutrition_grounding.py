@@ -960,8 +960,12 @@ def brand_matches_user_input(
     user_text: str,
     restaurant: str | None = None,
 ) -> bool:
-    """Keep brandless hits or brands actually mentioned by the user/restaurant."""
+    """Keep brandless hits (unless a named restaurant is expected) or matching brands."""
     if not candidate.brand or not candidate.brand.strip():
+        if restaurant and restaurant.strip():
+            rest_tokens = {t for t in _word_tokens(restaurant) if t not in _BRAND_STOP_WORDS}
+            if rest_tokens:
+                return bool(rest_tokens & set(_word_tokens(candidate.name)))
         return True
     brand_tokens = {t for t in _word_tokens(candidate.brand) if t not in _BRAND_STOP_WORDS}
     if not brand_tokens:
