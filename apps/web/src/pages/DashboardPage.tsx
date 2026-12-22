@@ -22,6 +22,7 @@ import {
   ChevronRight,
   Droplets,
   Edit3,
+  Maximize2,
   MessageCircleQuestion,
   Plus,
   RotateCcw,
@@ -34,6 +35,7 @@ import { EditMealDrawer } from "../components/EditMealDrawer.js";
 import { LogFoodDrawer } from "../components/LogFoodDrawer.js";
 import { LogWaterDrawer } from "../components/LogWaterDrawer.js";
 import { MetricRingCard } from "../components/MetricRingCard.js";
+import { PhotoLightbox } from "../components/PhotoLightbox.js";
 import {
   addWaterLog,
   answerClarification,
@@ -123,6 +125,11 @@ export function DashboardPage({
   const [waterDrawerOpen, setWaterDrawerOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<FoodEntry | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    photos: string[];
+    index: number;
+    title: string;
+  } | null>(null);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [quickToast, setQuickToast] = useState<{ message: string; waterLogId: string } | null>(
@@ -648,14 +655,34 @@ export function DashboardPage({
 
                         {entry.photoUrls && entry.photoUrls.length > 0 && (
                           <div className="mt-2.5 flex gap-2 overflow-x-auto">
-                            {entry.photoUrls.map((url, idx) => (
-                              <img
-                                key={url}
-                                src={url}
-                                alt={`Meal photo ${idx + 1}`}
-                                className="h-16 w-16 rounded-xl border border-stone-200 object-cover dark:border-stone-700"
-                              />
-                            ))}
+                            {entry.photoUrls.map((url, idx) => {
+                              const headline = formatMealHeadline(entry);
+                              const total = entry.photoUrls!.length;
+                              return (
+                                <button
+                                  key={`${entry.id}-photo-${idx}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setLightbox({
+                                      photos: entry.photoUrls!,
+                                      index: idx,
+                                      title: headline,
+                                    })
+                                  }
+                                  aria-label={`Expand photo ${idx + 1} of ${total} for ${headline}`}
+                                  className="group relative h-16 w-16 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-stone-200 focus:outline-none focus:ring-2 focus:ring-teal-600/60 dark:border-stone-700"
+                                >
+                                  <img
+                                    src={url}
+                                    alt={`Meal photo ${idx + 1}`}
+                                    className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                                  />
+                                  <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-stone-950/0 transition-colors group-hover:bg-stone-950/30">
+                                    <Maximize2 className="h-4 w-4 text-white opacity-0 drop-shadow transition-opacity group-hover:opacity-100" />
+                                  </span>
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
 
@@ -755,6 +782,18 @@ export function DashboardPage({
         onClose={() => setEditingEntry(null)}
         onSaved={onRefresh}
       />
+
+      {lightbox && (
+        <PhotoLightbox
+          photos={lightbox.photos}
+          index={lightbox.index}
+          title={lightbox.title}
+          onChangeIndex={(nextIndex) =>
+            setLightbox((prev) => (prev ? { ...prev, index: nextIndex } : null))
+          }
+          onClose={() => setLightbox(null)}
+        />
+      )}
     </div>
   );
 }

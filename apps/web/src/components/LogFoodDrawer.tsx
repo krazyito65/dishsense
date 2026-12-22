@@ -1,7 +1,8 @@
 import { MAX_PHOTOS_PER_ENTRY, type MealSlot } from "@dishsense/shared";
-import { Barcode, Camera, Mic, Store, X, Zap } from "lucide-react";
+import { Barcode, Camera, Maximize2, Mic, Store, X, Zap } from "lucide-react";
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { queueMealEntry } from "../lib/dataClient.js";
+import { PhotoLightbox } from "./PhotoLightbox.js";
 import { SlideOverDrawer } from "./SlideOverDrawer.js";
 
 interface SpeechRecognitionInstance {
@@ -41,6 +42,8 @@ export function LogFoodDrawer({
   const [restaurant, setRestaurant] = useState("");
   const [barcodeInput, setBarcodeInput] = useState("");
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
+  const [photoPreviewUrls, setPhotoPreviewUrls] = useState<string[]>([]);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [showRestaurant, setShowRestaurant] = useState(false);
   const [showBarcode, setShowBarcode] = useState(false);
   const [analyzeNow, setAnalyzeNow] = useState(false);
@@ -49,12 +52,22 @@ export function LogFoodDrawer({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const urls = photoFiles.map((file) => URL.createObjectURL(file));
+    setPhotoPreviewUrls(urls);
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+    };
+  }, [photoFiles]);
+
+  useEffect(() => {
     if (open) {
       setMealSlot(initialSlot);
       setError(null);
       if (!canForceProcess) {
         setAnalyzeNow(false);
       }
+    } else {
+      setLightboxIndex(null);
     }
   }, [open, initialSlot, canForceProcess]);
 
@@ -117,6 +130,7 @@ export function LogFoodDrawer({
       setRestaurant("");
       setBarcodeInput("");
       setPhotoFiles([]);
+      setLightboxIndex(null);
       setShowRestaurant(false);
       setShowBarcode(false);
       setAnalyzeNow(false);
@@ -130,10 +144,12 @@ export function LogFoodDrawer({
   };
 
   return (
-    <SlideOverDrawer
-      open={open}
-      onClose={onClose}
-      title="Log a Meal"
+    <>
+      <SlideOverDrawer
+        open={open}
+        onClose={onClose}
+        closeOnEscape={lightboxIndex === null}
+        title="Log a Meal"
       subtitle="Describe whole dishes naturally — we'll keep things like orange chicken together."
       footer={
         <div className="flex items-center justify-end gap-2.5">
@@ -277,22 +293,51 @@ export function LogFoodDrawer({
           )}
 
           {photoFiles.length > 0 && (
-            <div className="flex flex-wrap gap-2 pt-1">
-              {photoFiles.map((file, idx) => (
-                <div
-                  key={`${file.name}-${idx}`}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-[#FAF8F5] px-2.5 py-1 text-xs text-stone-700 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200"
-                >
-                  <span className="max-w-[140px] truncate">{file.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => setPhotoFiles((prev) => prev.filter((_, i) => i !== idx))}
-                    className="text-stone-400 hover:text-rose-600"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
+            <div className="flex flex-wrap gap-2.5 pt-1">
+              {photoFiles.map((file, idx) => {
+                const previewUrl = photoPreviewUrls[idx];
+                return (
+                  <div key={`${file.name}-${idx}`} className="relative h-16 w-16 shrink-0">
+                    {previewUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setLightboxIndex(idx)}
+                        aria-label={`Preview photo ${idx + 1} of ${photoFiles.length}: ${file.name}`}
+                        className="group relative h-full w-full cursor-zoom-in overflow-hidden rounded-xl border border-stone-200 focus:outline-none focus:ring-2 focus:ring-teal-600/60 dark:border-stone-700"
+                      >
+                        <img
+                          src={previewUrl}
+                          alt={file.name}
+                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                        />
+                        <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-stone-950/0 transition-colors group-hover:bg-stone-950/30">
+                          <Maximize2 className="h-4 w-4 text-white opacity-0 drop-shadow transition-opacity group-hover:opacity-100" />
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center rounded-xl border border-stone-200 bg-[#FAF8F5] text-[10px] text-stone-500 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-400">
+                        Photo {idx + 1}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPhotoFiles((prev) => prev.filter((_, i) => i !== idx));
+                        setLightboxIndex((prev) => {
+                          if (prev === null) return null;
+                          if (photoFiles.length <= 1) return null;
+                          if (prev === idx) return Math.max(0, idx - 1);
+                          return prev > idx ? prev - 1 : prev;
+                        });
+                      }}
+                      aria-label={`Remove photo ${idx + 1}`}
+                      className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-white bg-stone-900 text-white shadow-sm transition-colors hover:bg-rose-600 dark:border-stone-900"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -330,6 +375,17 @@ export function LogFoodDrawer({
           </p>
         )}
       </form>
-    </SlideOverDrawer>
+      </SlideOverDrawer>
+
+      {lightboxIndex !== null && photoPreviewUrls.length > 0 && (
+        <PhotoLightbox
+          photos={photoPreviewUrls}
+          index={lightboxIndex}
+          title={photoFiles[lightboxIndex]?.name || "Draft meal photo"}
+          onChangeIndex={setLightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+        />
+      )}
+    </>
   );
 }

@@ -6,6 +6,7 @@ interface SlideOverDrawerProps {
   onClose: () => void;
   title: string;
   subtitle?: string;
+  closeOnEscape?: boolean;
   children: ReactNode;
   footer?: ReactNode;
 }
@@ -15,17 +16,18 @@ export function SlideOverDrawer({
   onClose,
   title,
   subtitle,
+  closeOnEscape = true,
   children,
   footer,
 }: SlideOverDrawerProps) {
   useEffect(() => {
-    if (!open) return;
+    if (!open || !closeOnEscape) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, closeOnEscape, onClose]);
 
   if (!open) return null;
 

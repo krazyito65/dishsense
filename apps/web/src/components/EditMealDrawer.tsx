@@ -1,11 +1,12 @@
 import {
   computeNetCarbs,
   emptyNutrientProfile,
+  formatMealHeadline,
   type FoodEntry,
   type FoodItem,
   type MealSlot,
 } from "@dishsense/shared";
-import { BookmarkPlus, Check, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import { BookmarkPlus, Check, Maximize2, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   deleteMealEntry,
@@ -14,6 +15,7 @@ import {
   updateEntryManualTotals,
   updateQueuedMealEntry,
 } from "../lib/dataClient.js";
+import { PhotoLightbox } from "./PhotoLightbox.js";
 import { SlideOverDrawer } from "./SlideOverDrawer.js";
 
 interface EditMealDrawerProps {
@@ -43,6 +45,7 @@ export function EditMealDrawer({
   const [savedFoodIds, setSavedFoodIds] = useState<Record<string, boolean>>({});
   const [savingFoodId, setSavingFoodId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,6 +58,7 @@ export function EditMealDrawer({
       setSavedFoodIds({});
       setSavingFoodId(null);
       setConfirmDelete(false);
+      setLightboxIndex(null);
       setError(null);
     }
   }, [entry]);
@@ -191,10 +195,12 @@ export function EditMealDrawer({
   };
 
   return (
-    <SlideOverDrawer
-      open={Boolean(entry)}
-      onClose={onClose}
-      title={hadInitialItems ? "Edit Meal Details" : "Edit Queued Meal"}
+    <>
+      <SlideOverDrawer
+        open={Boolean(entry)}
+        onClose={onClose}
+        closeOnEscape={lightboxIndex === null}
+        title={hadInitialItems ? "Edit Meal Details" : "Edit Queued Meal"}
       subtitle={
         hadInitialItems
           ? "Update meal details, remove or add dishes, or delete the whole meal."
@@ -299,6 +305,38 @@ export function EditMealDrawer({
               className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
             />
           </div>
+
+          {entry?.photoUrls && entry.photoUrls.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-medium text-stone-500">
+                Attached photos
+              </span>
+              <div className="flex gap-2 overflow-x-auto pb-0.5">
+                {entry.photoUrls.map((url, idx) => {
+                  const headline = formatMealHeadline(entry);
+                  const total = entry.photoUrls!.length;
+                  return (
+                    <button
+                      key={`${entry.id}-edit-photo-${idx}`}
+                      type="button"
+                      onClick={() => setLightboxIndex(idx)}
+                      aria-label={`Expand photo ${idx + 1} of ${total} for ${headline}`}
+                      className="group relative h-16 w-16 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-stone-200 focus:outline-none focus:ring-2 focus:ring-teal-600/60 dark:border-stone-700"
+                    >
+                      <img
+                        src={url}
+                        alt={`Meal photo ${idx + 1}`}
+                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                      />
+                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-stone-950/0 transition-colors group-hover:bg-stone-950/30">
+                        <Maximize2 className="h-4 w-4 text-white opacity-0 drop-shadow transition-opacity group-hover:opacity-100" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {!hadInitialItems && items.length === 0 && (
             <p className="rounded-xl bg-teal-50 px-3 py-2 text-[11px] text-teal-800 dark:bg-teal-500/10 dark:text-teal-300">
@@ -457,6 +495,17 @@ export function EditMealDrawer({
           </p>
         )}
       </div>
-    </SlideOverDrawer>
+      </SlideOverDrawer>
+
+      {entry?.photoUrls && entry.photoUrls.length > 0 && lightboxIndex !== null && (
+        <PhotoLightbox
+          photos={entry.photoUrls}
+          index={lightboxIndex}
+          title={formatMealHeadline(entry)}
+          onChangeIndex={setLightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+        />
+      )}
+    </>
   );
 }

@@ -1,6 +1,7 @@
 import { hasAcceptedCurrentDisclaimer } from "@dishsense/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OAUTH_PROVIDER_REGISTRY } from "../src/auth/AuthProviderRegistry.js";
+import { clampLightboxIndex, stepLightboxIndex } from "../src/components/PhotoLightbox.js";
 import {
   acceptCurrentDisclaimer,
   addWaterLog,
@@ -390,5 +391,23 @@ describe("Web Helpers, Demo Sandbox & Admin Governance", () => {
     expect(deletedEvt).toBeDefined();
     expect(editedEvt?.createdAtUtc.endsWith("Z")).toBe(true);
     expect(editedEvt?.expiresAtUtc.endsWith("Z")).toBe(true);
+  });
+
+  it("clamps and wraps photo lightbox indices cleanly for single and multi-photo meals", () => {
+    expect(clampLightboxIndex(0, 0)).toBe(0);
+    expect(clampLightboxIndex(3, 0)).toBe(0);
+    expect(clampLightboxIndex(-2, 5)).toBe(0);
+    expect(clampLightboxIndex(0, 5)).toBe(0);
+    expect(clampLightboxIndex(2.9, 5)).toBe(2);
+    expect(clampLightboxIndex(99, 5)).toBe(4);
+
+    expect(stepLightboxIndex(0, 1, 0)).toBe(0);
+    expect(stepLightboxIndex(0, -1, 1)).toBe(0);
+    expect(stepLightboxIndex(0, 1, 1)).toBe(0);
+    expect(stepLightboxIndex(4, 1, 5)).toBe(0);
+    expect(stepLightboxIndex(0, -1, 5)).toBe(4);
+    expect(stepLightboxIndex(7, 1, 8)).toBe(0);
+    expect(stepLightboxIndex(0, -1, 8)).toBe(7);
+    expect(stepLightboxIndex(3, 2, 8)).toBe(5);
   });
 });
