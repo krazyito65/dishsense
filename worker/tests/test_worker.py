@@ -2056,6 +2056,44 @@ def test_process_single_entry_merges_visual_queries_for_short_note_with_order_sc
     assert "Jimmy John's #9 Italian Night Club Unwich" in branded_queries
 
 
+def test_ollama_pipeline_resizes_eight_photos_to_1024px(tmp_path: Path) -> None:
+    import base64
+    import io
+
+    from PIL import Image
+
+    from dishsense_worker.ollama_pipeline import VisualInspectionResult
+
+    paths: list[Path] = []
+    for idx in range(8):
+        img_path = tmp_path / f"photo_{idx}.jpg"
+        Image.new("RGB", (1600, 1200), color=(20 * idx, 100, 150)).save(img_path, format="JPEG")
+        paths.append(img_path)
+
+    sent_widths: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        for b64_img in body["messages"][0]["images"]:
+            with Image.open(io.BytesIO(base64.b64decode(b64_img))) as decoded:
+                sent_widths.append(max(decoded.size))
+        content = VisualInspectionResult(
+            photo_types=["plated_food"],
+            detected_restaurant=None,
+            dish_queries=["meal"],
+            visual_observations="8 meal photos inspected.",
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.extract_visual_context(paths, keep_alive=0)
+
+    assert res is not None
+    assert len(sent_widths) == 8
+    assert all(w <= 1024 for w in sent_widths)
+
+
 def test_process_single_entry_uses_two_pass_visual_grounding_for_photo_only_meal(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

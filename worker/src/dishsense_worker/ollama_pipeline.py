@@ -463,6 +463,7 @@ class OllamaDishAnalyzer:
         valid_paths = [p for p in image_paths if p.is_file()]
         if not valid_paths:
             return None
+        img_max_dim = 1024 if len(valid_paths) > 4 else 1280
         payload: dict[str, Any] = {
             "model": self.vision_model,
             "stream": False,
@@ -476,7 +477,7 @@ class OllamaDishAnalyzer:
                 {
                     "role": "user",
                     "content": VISION_PREPASS_PROMPT,
-                    "images": [encode_image_base64(p) for p in valid_paths],
+                    "images": [encode_image_base64(p, max_dim=img_max_dim) for p in valid_paths],
                 }
             ],
         }
@@ -520,7 +521,10 @@ class OllamaDishAnalyzer:
         )
         user_msg: dict[str, Any] = {"role": "user", "content": user_content}
         if valid_images:
-            user_msg["images"] = [encode_image_base64(p) for p in valid_images]
+            img_max_dim = 1024 if len(valid_images) > 4 else 1280
+            user_msg["images"] = [
+                encode_image_base64(p, max_dim=img_max_dim) for p in valid_images
+            ]
 
         attempts = (
             {"temperature": 0.1, "repeat_penalty": 1.15, "num_predict": 3072},

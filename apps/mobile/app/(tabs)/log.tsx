@@ -1,4 +1,8 @@
-import type { BarcodeAttachment, MealSlot } from "@dishsense/shared";
+import {
+  MAX_PHOTOS_PER_ENTRY,
+  type BarcodeAttachment,
+  type MealSlot,
+} from "@dishsense/shared";
 import { AudioModule, RecordingPresets, useAudioRecorder } from "expo-audio";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as ImagePicker from "expo-image-picker";
@@ -137,6 +141,10 @@ export default function LogMealScreen() {
   };
 
   const pickPhoto = async () => {
+    if (photoUris.length >= MAX_PHOTOS_PER_ENTRY) {
+      setFeedback(`Maximum ${MAX_PHOTOS_PER_ENTRY} photos reached.`);
+      return;
+    }
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) {
       setFeedback("Camera permission denied.");
@@ -144,19 +152,33 @@ export default function LogMealScreen() {
     }
     const result = await ImagePicker.launchCameraAsync({ quality: 0.9 });
     if (!result.canceled && result.assets[0]?.uri) {
-      setPhotoUris((prev) => [...prev, result.assets[0]!.uri].slice(0, 4));
+      setPhotoUris((prev) => [...prev, result.assets[0]!.uri].slice(0, MAX_PHOTOS_PER_ENTRY));
       setFeedback("Meal photo attached.");
     }
   };
 
   const pickGalleryPhoto = async () => {
+    const remaining = MAX_PHOTOS_PER_ENTRY - photoUris.length;
+    if (remaining <= 0) {
+      setFeedback(`Maximum ${MAX_PHOTOS_PER_ENTRY} photos reached.`);
+      return;
+    }
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ["images"],
       quality: 0.9,
+      allowsMultipleSelection: true,
+      selectionLimit: remaining,
     });
-    if (!result.canceled && result.assets[0]?.uri) {
-      setPhotoUris((prev) => [...prev, result.assets[0]!.uri].slice(0, 4));
-      setFeedback("Gallery photo attached.");
+    if (!result.canceled && result.assets.length > 0) {
+      const uris = result.assets.map((a) => a.uri).filter(Boolean);
+      if (uris.length > 0) {
+        setPhotoUris((prev) => [...prev, ...uris].slice(0, MAX_PHOTOS_PER_ENTRY));
+        setFeedback(
+          uris.length === 1
+            ? "Gallery photo attached."
+            : `${uris.length} gallery photos attached.`,
+        );
+      }
     }
   };
 
@@ -371,7 +393,7 @@ export default function LogMealScreen() {
             onPress={() => void pickPhoto()}
           >
             <Text style={[styles.toolBtnText, { color: colors.textPrimary }]}>
-              Take Photo ({photoUris.length}/4)
+              Take Photo ({photoUris.length}/{MAX_PHOTOS_PER_ENTRY})
             </Text>
           </Pressable>
           <Pressable
@@ -382,7 +404,7 @@ export default function LogMealScreen() {
             onPress={() => void pickGalleryPhoto()}
           >
             <Text style={[styles.toolBtnText, { color: colors.textPrimary }]}>
-              Pick Photo from Gallery
+              Pick Photos from Gallery
             </Text>
           </Pressable>
         </View>

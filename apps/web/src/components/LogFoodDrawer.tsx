@@ -1,4 +1,4 @@
-import type { MealSlot } from "@dishsense/shared";
+import { MAX_PHOTOS_PER_ENTRY, type MealSlot } from "@dishsense/shared";
 import { Barcode, Camera, Mic, Store, X, Zap } from "lucide-react";
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { queueMealEntry } from "../lib/dataClient.js";
@@ -60,8 +60,9 @@ export function LogFoodDrawer({
 
   const handlePhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files) return;
-    const next = [...photoFiles, ...Array.from(e.target.files)].slice(0, 4);
+    const next = [...photoFiles, ...Array.from(e.target.files)].slice(0, MAX_PHOTOS_PER_ENTRY);
     setPhotoFiles(next);
+    e.target.value = "";
   };
 
   const handleDictate = () => {
@@ -216,7 +217,9 @@ export function LogFoodDrawer({
           <div className="flex flex-wrap gap-2">
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-medium text-stone-700 transition-colors hover:border-teal-600/40 hover:bg-teal-50/50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200 dark:hover:bg-stone-800">
               <Camera className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
-              {photoFiles.length > 0 ? `Add photo (${photoFiles.length}/4)` : "Photo"}
+              {photoFiles.length > 0
+                ? `Add photo (${photoFiles.length}/${MAX_PHOTOS_PER_ENTRY})`
+                : "Photo"}
               <input
                 type="file"
                 accept="image/*"

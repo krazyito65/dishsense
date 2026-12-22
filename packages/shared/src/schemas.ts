@@ -193,6 +193,8 @@ export const BarcodeAttachmentSchema = z.object({
 });
 export type BarcodeAttachment = z.infer<typeof BarcodeAttachmentSchema>;
 
+export const MAX_PHOTOS_PER_ENTRY = 8;
+
 export const RawMealInputSchema = z.object({
   text: z.string().max(4000).default(""),
   restaurant: z.string().max(200).optional(),
