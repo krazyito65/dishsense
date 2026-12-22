@@ -68,6 +68,9 @@ CRITICAL RULES:
    - Regular sugary sodas (e.g., Coca-Cola/Coke, Pepsi, Sprite) have substantial calories AND
      sugar_g (~39g sugar / 140 kcal per 12 fl oz; ~52g sugar / 187 kcal per 16 fl oz).
      Never output 0 sugar_g or 0 calories for a regular soda or sweet sauce when carbs are present.
+   - Alcoholic beverages: Include alcohol's `7 kcal/g` in `calories` (e.g., a 12 fl oz regular or
+     craft beer is ~145-190 kcal and a 16 fl oz pint is ~200-250 kcal with only ~1.5-2.5g protein
+     and 0g fiber; a 1.5 oz liquor pour is ~97 kcal; a 5 oz glass of wine is ~120-125 kcal).
    - TOTAL QUANTITY MULTIPLICATION: When the user eats multiple units of the same dish (e.g.,
      "2X BISTEC", "3X Al Pastor", "2 tacos", "2 pastries"), emit ONE item with
      `portion_description` stating the full count (e.g., "2 tacos", "3 tacos") and multiply ALL
