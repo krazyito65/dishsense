@@ -7,6 +7,11 @@ import {
   stepLightboxIndex,
 } from "../src/components/PhotoLightbox.js";
 import {
+  filterReportEntries,
+  formatFoodSourceLabel,
+  sortReportEntries,
+} from "../src/components/ReportGranularLog.js";
+import {
   acceptCurrentDisclaimer,
   addWaterLog,
   clearDemoStore,
@@ -422,5 +427,129 @@ describe("Web Helpers, Demo Sandbox & Admin Governance", () => {
     expect(resolveSwipeDirection(20, 0)).toBe(0);
     expect(resolveSwipeDirection(-50, 90)).toBe(0);
     expect(resolveSwipeDirection(60, -60)).toBe(0);
+  });
+
+  it("filters, sorts, and formats report entries and shared payload nutrients accurately", () => {
+    clearDemoStore();
+    const store = loadDemoStore();
+    const token = store.rawTokens[store.shareLinks[0]!.tokenHash]!;
+    const shared = fetchDemoSharedPayload(token);
+    expect(shared.status).toBe(200);
+    const completed = shared.data!.entries;
+    expect(completed.every((e) => e.status === "completed")).toBe(true);
+    expect(typeof completed[0]?.totals.saturated_fat_g).toBe("number");
+    expect(typeof completed[0]?.totals.cholesterol_mg).toBe("number");
+    expect(typeof completed[0]?.totals.sugar_g).toBe("number");
+    expect(typeof completed[0]?.totals.net_carbs_g).toBe("number");
+
+    expect(formatFoodSourceLabel("custom")).toBe("My Foods");
+    expect(formatFoodSourceLabel("openfoodfacts")).toBe("Label / Barcode");
+    expect(formatFoodSourceLabel("usda")).toBe("USDA Database");
+    expect(formatFoodSourceLabel("ollama_estimate")).toBe("AI Estimate");
+    expect(formatFoodSourceLabel("manual")).toBe("Manual Entry");
+
+    const base = completed[0]!;
+    const synthetic = [
+      {
+        ...base,
+        id: "m-breakfast",
+        loggedAtUtc: "2026-12-20T14:00:00.000Z", // 08:00 CST
+        mealSlot: "breakfast" as const,
+        userEdited: true,
+        rawInput: { text: "Sweet coffee & muffin", restaurant: "Corner Cafe", barcodes: [], photoPaths: [] },
+        items: [
+          {
+            ...base.items[0]!,
+            name: "Iced Mocha",
+            restaurant: "Corner Cafe",
+            confidence: 0.92,
+            nutrients: { ...base.totals, calories: 310, sugar_g: 42, sodium_mg: 180, protein_g: 8 },
+          },
+        ],
+        totals: { ...base.totals, calories: 310, sugar_g: 42, sodium_mg: 180, protein_g: 8 },
+      },
+      {
+        ...base,
+        id: "m-lunch",
+        loggedAtUtc: "2026-12-20T18:30:00.000Z", // 12:30 CST
+        mealSlot: "lunch" as const,
+        userEdited: false,
+        rawInput: { text: "Salty ramen", restaurant: "Noodle Spot", barcodes: [], photoPaths: [] },
+        items: [
+          {
+            ...base.items[0]!,
+            name: "Tonkotsu Ramen",
+            restaurant: "Noodle Spot",
+            confidence: 0.45,
+            nutrients: { ...base.totals, calories: 820, sugar_g: 6, sodium_mg: 1950, protein_g: 36 },
+          },
+        ],
+        totals: { ...base.totals, calories: 820, sugar_g: 6, sodium_mg: 1950, protein_g: 36 },
+      },
+      {
+        ...base,
+        id: "m-queued",
+        status: "queued" as const,
+        loggedAtUtc: "2026-12-20T20:00:00.000Z",
+        mealSlot: "dinner" as const,
+        rawInput: { text: "Pending taco", barcodes: [], photoPaths: [] },
+      },
+    ];
+
+    const byDate = filterReportEntries({
+      entries: synthetic,
+      timeZone: "America/Chicago",
+      fromDay: "2026-12-20",
+      toDay: "2026-12-20",
+      slotFilter: "all",
+      sourceFilter: "all",
+      searchQuery: "",
+    });
+    expect(byDate.map((e) => e.id)).toEqual(["m-breakfast", "m-lunch"]);
+
+    expect(
+      filterReportEntries({
+        entries: synthetic,
+        timeZone: "America/Chicago",
+        fromDay: "2026-12-20",
+        toDay: "2026-12-20",
+        slotFilter: "lunch",
+        sourceFilter: "low",
+        searchQuery: "noodle",
+      }).map((e) => e.id),
+    ).toEqual(["m-lunch"]);
+
+    expect(
+      filterReportEntries({
+        entries: synthetic,
+        timeZone: "America/Chicago",
+        fromDay: "2026-12-20",
+        toDay: "2026-12-20",
+        slotFilter: "all",
+        sourceFilter: "edited",
+        searchQuery: "mocha",
+      }).map((e) => e.id),
+    ).toEqual(["m-breakfast"]);
+
+    expect(sortReportEntries(byDate, "newest", "calories").map((e) => e.id)).toEqual([
+      "m-lunch",
+      "m-breakfast",
+    ]);
+    expect(sortReportEntries(byDate, "oldest", "calories").map((e) => e.id)).toEqual([
+      "m-breakfast",
+      "m-lunch",
+    ]);
+    expect(sortReportEntries(byDate, "metric_desc", "sugar_g").map((e) => e.id)).toEqual([
+      "m-breakfast",
+      "m-lunch",
+    ]);
+    expect(sortReportEntries(byDate, "metric_desc", "sodium_mg").map((e) => e.id)).toEqual([
+      "m-lunch",
+      "m-breakfast",
+    ]);
+    expect(sortReportEntries(byDate, "metric_desc", "protein_g").map((e) => e.id)).toEqual([
+      "m-lunch",
+      "m-breakfast",
+    ]);
   });
 });

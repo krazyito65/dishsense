@@ -71,11 +71,19 @@ export function SharedDoctorViewPage({
   return (
     <div className="space-y-5">
       <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50/70 px-4 py-3 text-xs dark:border-teal-500/30 dark:bg-teal-950/25">
-        <div className="flex items-center gap-2 text-teal-900 dark:text-teal-200">
-          <Eye className="h-4 w-4" />
+        <div className="flex flex-wrap items-center gap-2 text-teal-900 dark:text-teal-200">
+          <Eye className="h-4 w-4 shrink-0" />
           <span>
             Read-only shared report: <strong>{payload.label}</strong>
           </span>
+          <span className="rounded-full border border-teal-300/80 bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-teal-800 dark:border-teal-500/40 dark:bg-stone-900 dark:text-teal-200">
+            {payload.includePhotos ? "Photos included" : "Photos hidden"}
+          </span>
+          {(payload.allowedDateFromUtc || payload.allowedDateToUtc) && (
+            <span className="rounded-full border border-amber-300/80 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-200">
+              Restricted date range
+            </span>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -83,7 +91,7 @@ export function SharedDoctorViewPage({
             onClick={() => setUsePatientTz((v) => !v)}
             className="rounded-full border border-teal-300 bg-white px-3 py-1 font-medium text-teal-800 hover:bg-teal-50 dark:border-teal-500/40 dark:bg-stone-900 dark:text-teal-200"
           >
-            {usePatientTz ? "Patient time" : "My local time"}
+            {usePatientTz ? `Patient time (${activeTz})` : `My local time (${activeTz})`}
           </button>
           <button
             type="button"
@@ -116,6 +124,10 @@ export function SharedDoctorViewPage({
         timeZone={activeTz}
         theme={theme}
         heading={payload.label}
+        isSharedView
+        includePhotos={payload.includePhotos}
+        allowedDateFromUtc={payload.allowedDateFromUtc}
+        allowedDateToUtc={payload.allowedDateToUtc}
       />
     </div>
   );

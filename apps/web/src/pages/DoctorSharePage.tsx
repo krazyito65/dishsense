@@ -60,7 +60,8 @@ export function DoctorSharePage({
         </h1>
         <p className="mt-1 text-sm text-stone-500 dark:text-stone-400">
           Create private, read-only links for your doctor or dietitian—no account required on their
-          end, and you can revoke any link in one click.
+          end. Viewers can inspect all tracked nutrition metrics and granular daily or meal-by-meal
+          breakdowns, and you can revoke any link in one click.
         </p>
       </div>
 

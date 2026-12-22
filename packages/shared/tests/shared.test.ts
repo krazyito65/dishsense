@@ -3,12 +3,16 @@ import { describe, expect, it } from "vitest";
 import {
   AccountDirectoryEntrySchema,
   aggregateByLocalDay,
+  ALL_FOOD_METRIC_KEYS,
   AUDIT_LOG_RETENTION_DAYS,
   AuditLogEventSchema,
   buildDoctorReportModel,
   CLINICAL_REPORT_DISCLAIMER_TEXT,
   comparePeriods,
   computeAuditTimestamps,
+  computeMacroCalorieSplit,
+  computeMealSlotNutrients,
+  computeMetricRangeStats,
   computeNetCarbs,
   computePeriodInsights,
   countCalendarDaysInclusive,
@@ -38,6 +42,7 @@ import {
   lbToKg,
   mlToFlOz,
   PreApprovedInviteSchema,
+  rankFoodsByMetric,
   resolveGoalsForDay,
   saltGramsToSodiumMg,
   SHARE_TOKEN_HASH_REGEX,
@@ -624,5 +629,286 @@ describe("Custom Foods, Goal History, Target Calculator & Period Insights", () =
       payload: edit.diff,
     });
     expect(parsed.actor).toBe("user_web");
+  });
+
+  it("computes range stats, nutrient rankings, meal-slot nutrients, macro split, and full itemized CSV", () => {
+    expect(ALL_FOOD_METRIC_KEYS).toHaveLength(10);
+
+    const day1 = makeEntry({
+      id: "r1",
+      loggedAtUtc: "2026-12-18T14:00:00.000Z", // Fri 08:00 CST (breakfast)
+      createdAtUtc: "2026-12-18T14:00:00.000Z",
+      mealSlot: "breakfast",
+      userEdited: true,
+      items: [
+        {
+          id: "ri1",
+          name: "Sweet Soda",
+          portionDescription: "1 can",
+          source: "openfoodfacts",
+          confidence: 0.96,
+          nutrients: {
+            calories: 140,
+            protein_g: 0,
+            carbs_g: 39,
+            fat_g: 0,
+            sodium_mg: 45,
+            fiber_g: 0,
+            sugar_g: 39,
+            net_carbs_g: 39,
+            saturated_fat_g: 0,
+            cholesterol_mg: 0,
+          },
+        },
+        {
+          id: "ri2",
+          name: "Egg White Wrap",
+          portionDescription: "1 wrap",
+          source: "usda",
+          confidence: 0.85,
+          nutrients: {
+            calories: 280,
+            protein_g: 26,
+            carbs_g: 24,
+            fat_g: 9,
+            sodium_mg: 620,
+            fiber_g: 4,
+            sugar_g: 2,
+            net_carbs_g: 20,
+            saturated_fat_g: 2.5,
+            cholesterol_mg: 15,
+          },
+        },
+      ],
+      totals: {
+        calories: 420,
+        protein_g: 26,
+        carbs_g: 63,
+        fat_g: 9,
+        sodium_mg: 665,
+        fiber_g: 4,
+        sugar_g: 41,
+        net_carbs_g: 59,
+        saturated_fat_g: 2.5,
+        cholesterol_mg: 15,
+      },
+    });
+    const day2 = makeEntry({
+      id: "r2",
+      loggedAtUtc: "2026-12-20T03:00:00.000Z", // Sat 21:00 CST (dinner, late night)
+      createdAtUtc: "2026-12-20T03:00:00.000Z",
+      mealSlot: "dinner",
+      items: [
+        {
+          id: "ri3",
+          name: "Crispy Burger",
+          portionDescription: "1 burger",
+          source: "ollama_estimate",
+          confidence: 0.62,
+          nutrients: {
+            calories: 780,
+            protein_g: 38,
+            carbs_g: 46,
+            fat_g: 48,
+            sodium_mg: 1450,
+            fiber_g: 3,
+            sugar_g: 8,
+            net_carbs_g: 43,
+            saturated_fat_g: 18,
+            cholesterol_mg: 120,
+          },
+        },
+      ],
+      totals: {
+        calories: 780,
+        protein_g: 38,
+        carbs_g: 46,
+        fat_g: 48,
+        sodium_mg: 1450,
+        fiber_g: 3,
+        sugar_g: 8,
+        net_carbs_g: 43,
+        saturated_fat_g: 18,
+        cholesterol_mg: 120,
+      },
+    });
+    const day3 = makeEntry({
+      id: "r3",
+      loggedAtUtc: "2026-12-20T18:00:00.000Z", // Sun 12:00 CST (lunch)
+      createdAtUtc: "2026-12-20T18:00:00.000Z",
+      mealSlot: "lunch",
+      items: [
+        {
+          id: "ri4",
+          name: "Grilled Chicken Salad",
+          portionDescription: "1 bowl",
+          source: "usda",
+          confidence: 0.9,
+          nutrients: {
+            calories: 500,
+            protein_g: 48,
+            carbs_g: 18,
+            fat_g: 26,
+            sodium_mg: 700,
+            fiber_g: 6,
+            sugar_g: 5,
+            net_carbs_g: 12,
+            saturated_fat_g: 5,
+            cholesterol_mg: 110,
+          },
+        },
+      ],
+      totals: {
+        calories: 500,
+        protein_g: 48,
+        carbs_g: 18,
+        fat_g: 26,
+        sodium_mg: 700,
+        fiber_g: 6,
+        sugar_g: 5,
+        net_carbs_g: 12,
+        saturated_fat_g: 5,
+        cholesterol_mg: 110,
+      },
+    });
+    const waterOnlyDay: WaterLog = {
+      id: "rw1",
+      loggedAtUtc: "2026-12-21T18:00:00.000Z", // Mon 12:00 CST (water only)
+      amountMl: 1000,
+      source: "quick_add",
+    };
+
+    const days = aggregateByLocalDay(
+      [day1, day2, day3],
+      [waterOnlyDay],
+      "America/Chicago",
+      "2026-12-18",
+      "2026-12-21",
+    );
+    expect(days).toHaveLength(4);
+
+    // Food nutrient stats exclude water-only day (3 eligible days: 420, 780, 500)
+    const calStats = computeMetricRangeStats(days, "calories");
+    expect(calStats.eligibleDays).toBe(3);
+    expect(calStats.total).toBe(1700);
+    expect(calStats.avg).toBe(567);
+    expect(calStats.median).toBe(500);
+    expect(calStats.min).toBe(420);
+    expect(calStats.minDayKey).toBe("2026-12-18");
+    expect(calStats.max).toBe(780);
+    expect(calStats.maxDayKey).toBe("2026-12-19");
+
+    // Water stats include all 4 days (0, 0, 0, 1000) -> median = 0
+    const waterStats = computeMetricRangeStats(days, "water_ml");
+    expect(waterStats.eligibleDays).toBe(4);
+    expect(waterStats.total).toBe(1000);
+    expect(waterStats.avg).toBe(250);
+    expect(waterStats.median).toBe(0);
+    expect(waterStats.maxDayKey).toBe("2026-12-21");
+
+    // Empty days guard
+    expect(computeMetricRangeStats([], "protein_g")).toEqual({
+      metric: "protein_g",
+      eligibleDays: 0,
+      total: 0,
+      avg: 0,
+      median: null,
+      min: null,
+      max: null,
+      minDayKey: null,
+      maxDayKey: null,
+    });
+
+    // Ranking switches cleanly by metric
+    const byCalories = rankFoodsByMetric({
+      entries: [day1, day2, day3],
+      timeZone: "America/Chicago",
+      fromDay: "2026-12-18",
+      toDay: "2026-12-21",
+      metric: "calories",
+    });
+    expect(byCalories[0]?.name).toBe("Crispy Burger");
+
+    const bySugar = rankFoodsByMetric({
+      entries: [day1, day2, day3],
+      timeZone: "America/Chicago",
+      fromDay: "2026-12-18",
+      toDay: "2026-12-21",
+      metric: "sugar_g",
+    });
+    expect(bySugar[0]?.name).toBe("Sweet Soda");
+    expect(bySugar[0]?.totalValue).toBe(39);
+
+    const bySodium = rankFoodsByMetric({
+      entries: [day1, day2, day3],
+      timeZone: "America/Chicago",
+      fromDay: "2026-12-18",
+      toDay: "2026-12-21",
+      metric: "sodium_mg",
+    });
+    expect(bySodium[0]?.name).toBe("Crispy Burger");
+
+    const bySatFat = rankFoodsByMetric({
+      entries: [day1, day2, day3],
+      timeZone: "America/Chicago",
+      fromDay: "2026-12-18",
+      toDay: "2026-12-21",
+      metric: "saturated_fat_g",
+    });
+    expect(bySatFat[0]?.name).toBe("Crispy Burger");
+
+    const byProtein = rankFoodsByMetric({
+      entries: [day1, day2, day3],
+      timeZone: "America/Chicago",
+      fromDay: "2026-12-18",
+      toDay: "2026-12-21",
+      metric: "protein_g",
+    });
+    expect(byProtein[0]?.name).toBe("Grilled Chicken Salad");
+
+    // Meal timing & late-night across all nutrients
+    const timing = computeMealSlotNutrients({
+      entries: [day1, day2, day3],
+      timeZone: "America/Chicago",
+      fromDay: "2026-12-18",
+      toDay: "2026-12-21",
+    });
+    expect(timing.slots.find((s) => s.slot === "breakfast")?.totals.sugar_g).toBe(41);
+    expect(timing.slots.find((s) => s.slot === "lunch")?.totals.protein_g).toBe(48);
+    expect(timing.lateNightEntryCount).toBe(1);
+    expect(timing.lateNightTotals.sodium_mg).toBe(1450);
+
+    // Macro calorie split + zero guard
+    const split = computeMacroCalorieSplit({ protein_g: 25, carbs_g: 50, fat_g: 11.111 });
+    expect(split.proteinCalories).toBe(100);
+    expect(split.carbsCalories).toBe(200);
+    expect(split.fatCalories).toBe(100);
+    expect(split.proteinPct).toBe(25);
+    expect(split.carbsPct).toBe(50);
+    expect(split.fatPct).toBe(25);
+    expect(computeMacroCalorieSplit({ protein_g: 0, carbs_g: 0, fat_g: 0 }).totalMacroCalories).toBe(0);
+
+    // Expanded itemized CSV + optional date filtering
+    const csv = exportItemizedLogsCsv(
+      [day1, day2, day3],
+      [waterOnlyDay],
+      "America/Chicago",
+      { waterUnit: "ml", sodiumDisplay: "salt_g" },
+      { fromDay: "2026-12-18", toDay: "2026-12-19" },
+    );
+    const lines = csv.split("\r\n");
+    expect(lines[0]).toContain("Confidence (%)");
+    expect(lines[0]).toContain("Edited");
+    expect(lines[0]).toContain("Net Carbs (g)");
+    expect(lines[0]).toContain("Fiber (g)");
+    expect(lines[0]).toContain("Sugar (g)");
+    expect(lines[0]).toContain("Saturated Fat (g)");
+    expect(lines[0]).toContain("Cholesterol (mg)");
+    expect(lines[0]).toContain("Salt (g)");
+    expect(csv).toContain("Sweet Soda");
+    expect(csv).toContain("Crispy Burger");
+    expect(csv).toContain(",96,yes,");
+    expect(csv).not.toContain("Grilled Chicken Salad");
+    expect(csv).not.toContain(",water,");
   });
 });

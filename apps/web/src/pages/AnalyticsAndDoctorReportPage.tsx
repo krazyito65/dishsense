@@ -1,38 +1,40 @@
 import {
   aggregateByLocalDay,
+  ALL_FOOD_METRIC_KEYS,
+  ALL_METRIC_KEYS,
   buildDoctorReportModel,
+  computeMealSlotNutrients,
+  computeMetricRangeStats,
+  countCalendarDaysInclusive,
   exportDailySummaryCsv,
   exportItemizedLogsCsv,
   formatLocalDateTime,
-  formatShortDay,
-  formatSodiumValue,
-  formatWaterValue,
-  METRIC_LABELS,
-  mlToFlOz,
+  getLocalDayKey,
+  rankFoodsByMetric,
+  roundTo,
   shiftDayKey,
-  sodiumMgToSaltGrams,
   todayLocalDayKey,
   type FoodEntry,
+  type FoodMetricKey,
   type GoalHistoryEntry,
+  type GoalRule,
   type GoalsMap,
   type MetricKey,
   type UnitPrefs,
   type WaterLog,
 } from "@dishsense/shared";
 import { Download, Printer } from "lucide-react";
-import { useMemo, useState } from "react";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { useEffect, useMemo, useState } from "react";
 import { ClinicalReportDisclaimerBanner } from "../components/DisclaimerComponents.js";
+import { ReportGranularLog } from "../components/ReportGranularLog.js";
+import {
+  formatMetricValue,
+  metricDisplayName,
+  ReportNutrientExplorer,
+} from "../components/ReportNutrientExplorer.js";
 import type { ThemeMode } from "../lib/theme.js";
+
+type RangePreset = "today" | "7d" | "14d" | "30d" | "all" | "custom";
 
 interface AnalyticsPageProps {
   entries: FoodEntry[];
@@ -44,6 +46,10 @@ interface AnalyticsPageProps {
   timeZone: string;
   theme?: ThemeMode;
   heading?: string;
+  isSharedView?: boolean;
+  includePhotos?: boolean;
+  allowedDateFromUtc?: string | null;
+  allowedDateToUtc?: string | null;
 }
 
 function downloadCsv(filename: string, csvText: string): void {
@@ -58,10 +64,100 @@ function downloadCsv(filename: string, csvText: string): void {
   URL.revokeObjectURL(url);
 }
 
-function displayMetricAvg(metric: MetricKey, value: number, unitPrefs: UnitPrefs): string {
-  if (metric === "water_ml") return formatWaterValue(value, unitPrefs.waterUnit);
-  if (metric === "sodium_mg") return formatSodiumValue(value, unitPrefs.sodiumDisplay);
-  return `${Math.round(value * 10) / 10} ${METRIC_LABELS[metric].unit}`;
+function computeLoggedDateBounds(
+  entries: readonly FoodEntry[],
+  waterLogs: readonly WaterLog[],
+  timeZone: string,
+): { earliestDay: string; latestDay: string } | null {
+  let earliestDay: string | null = null;
+  let latestDay: string | null = null;
+
+  const touch = (utcIso: string) => {
+    const dayKey = getLocalDayKey(utcIso, timeZone);
+    if (!earliestDay || dayKey < earliestDay) earliestDay = dayKey;
+    if (!latestDay || dayKey > latestDay) latestDay = dayKey;
+  };
+
+  for (const entry of entries) {
+    if (entry.status === "completed") touch(entry.loggedAtUtc);
+  }
+  for (const log of waterLogs) {
+    touch(log.loggedAtUtc);
+  }
+
+  if (!earliestDay || !latestDay) return null;
+  return { earliestDay, latestDay };
+}
+
+function formatGoalSummary(
+  metric: MetricKey,
+  rule: GoalRule | undefined,
+  unitPrefs: UnitPrefs,
+): string {
+  if (!rule || rule.mode === "track_only") return "Tracking";
+  if (rule.mode === "min_goal") {
+    const target = rule.target ?? rule.min ?? 0;
+    return target > 0 ? `Goal ≥ ${formatMetricValue(metric, target, unitPrefs)}` : "Tracking";
+  }
+  if (rule.mode === "max_limit") {
+    const limit = rule.target ?? rule.max ?? 0;
+    return limit > 0 ? `Limit ≤ ${formatMetricValue(metric, limit, unitPrefs)}` : "Tracking";
+  }
+  if (rule.min !== undefined && rule.max !== undefined) {
+    return `${formatMetricValue(metric, rule.min, unitPrefs)}–${formatMetricValue(metric, rule.max, unitPrefs)}`;
+  }
+  return "Range";
+}
+
+function computeInitialRange(params: {
+  today: string;
+  entries: readonly FoodEntry[];
+  waterLogs: readonly WaterLog[];
+  timeZone: string;
+  isSharedView: boolean;
+}): {
+  preset: RangePreset;
+  periodAFrom: string;
+  periodATo: string;
+  periodBFrom: string;
+  periodBTo: string;
+} {
+  const defaultAFrom = shiftDayKey(params.today, -6);
+  const defaultATo = params.today;
+  const defaultBFrom = shiftDayKey(params.today, -13);
+  const defaultBTo = shiftDayKey(params.today, -7);
+
+  if (params.isSharedView) {
+    const recentDays = aggregateByLocalDay(
+      params.entries,
+      params.waterLogs,
+      params.timeZone,
+      defaultAFrom,
+      defaultATo,
+    );
+    const hasRecentData = recentDays.some((d) => d.entryCount > 0 || d.waterLogCount > 0);
+    if (!hasRecentData) {
+      const bounds = computeLoggedDateBounds(params.entries, params.waterLogs, params.timeZone);
+      if (bounds) {
+        const span = Math.max(1, countCalendarDaysInclusive(bounds.earliestDay, bounds.latestDay));
+        return {
+          preset: "all",
+          periodAFrom: bounds.earliestDay,
+          periodATo: bounds.latestDay,
+          periodBFrom: shiftDayKey(bounds.earliestDay, -span),
+          periodBTo: shiftDayKey(bounds.earliestDay, -1),
+        };
+      }
+    }
+  }
+
+  return {
+    preset: "7d",
+    periodAFrom: defaultAFrom,
+    periodATo: defaultATo,
+    periodBFrom: defaultBFrom,
+    periodBTo: defaultBTo,
+  };
 }
 
 export function AnalyticsAndDoctorReportPage({
@@ -74,17 +170,71 @@ export function AnalyticsAndDoctorReportPage({
   timeZone,
   theme = "light",
   heading = "Trends & Reports",
+  isSharedView = false,
+  includePhotos = true,
+  allowedDateFromUtc,
+  allowedDateToUtc,
 }: AnalyticsPageProps) {
   const today = todayLocalDayKey(timeZone);
-  const [rangePreset, setRangePreset] = useState<"7d" | "14d" | "custom">("7d");
-  const [periodAFrom, setPeriodAFrom] = useState(shiftDayKey(today, -6));
-  const [periodATo, setPeriodATo] = useState(today);
-  const [periodBFrom, setPeriodBFrom] = useState(shiftDayKey(today, -13));
-  const [periodBTo, setPeriodBTo] = useState(shiftDayKey(today, -7));
+  const loggedBounds = useMemo(
+    () => computeLoggedDateBounds(entries, waterLogs, timeZone),
+    [entries, waterLogs, timeZone],
+  );
 
-  const applyPreset = (preset: "7d" | "14d") => {
+  const [initialRange] = useState(() =>
+    computeInitialRange({ today, entries, waterLogs, timeZone, isSharedView }),
+  );
+  const [rangePreset, setRangePreset] = useState<RangePreset>(initialRange.preset);
+  const [periodAFrom, setPeriodAFrom] = useState(initialRange.periodAFrom);
+  const [periodATo, setPeriodATo] = useState(initialRange.periodATo);
+  const [periodBFrom, setPeriodBFrom] = useState(initialRange.periodBFrom);
+  const [periodBTo, setPeriodBTo] = useState(initialRange.periodBTo);
+
+  const [metricScope, setMetricScope] = useState<"all" | "pinned">(
+    isSharedView ? "all" : "pinned",
+  );
+  const [activeUnitPrefs, setActiveUnitPrefs] = useState<UnitPrefs>(unitPrefs);
+  const [focusedMetric, setFocusedMetric] = useState<MetricKey>(
+    isSharedView ? "calories" : (pinnedMetrics[0] ?? "calories"),
+  );
+  const [patternFoodMetric, setPatternFoodMetric] = useState<FoodMetricKey>(() => {
+    const startMetric = isSharedView ? "calories" : (pinnedMetrics[0] ?? "calories");
+    return startMetric === "water_ml" ? "calories" : startMetric;
+  });
+
+  useEffect(() => {
+    setActiveUnitPrefs(unitPrefs);
+  }, [unitPrefs.waterUnit, unitPrefs.sodiumDisplay]);
+
+  const handleSelectMetric = (metric: MetricKey) => {
+    setFocusedMetric(metric);
+    if (metric !== "water_ml") {
+      setPatternFoodMetric(metric);
+    }
+  };
+
+  const applyPreset = (preset: Exclude<RangePreset, "custom">) => {
     setRangePreset(preset);
-    const span = preset === "7d" ? 7 : 14;
+    if (preset === "all") {
+      if (loggedBounds) {
+        const span = Math.max(
+          1,
+          countCalendarDaysInclusive(loggedBounds.earliestDay, loggedBounds.latestDay),
+        );
+        setPeriodAFrom(loggedBounds.earliestDay);
+        setPeriodATo(loggedBounds.latestDay);
+        setPeriodBTo(shiftDayKey(loggedBounds.earliestDay, -1));
+        setPeriodBFrom(shiftDayKey(loggedBounds.earliestDay, -span));
+        return;
+      }
+      setPeriodATo(today);
+      setPeriodAFrom(shiftDayKey(today, -6));
+      setPeriodBTo(shiftDayKey(today, -7));
+      setPeriodBFrom(shiftDayKey(today, -13));
+      return;
+    }
+
+    const span = preset === "today" ? 1 : preset === "7d" ? 7 : preset === "14d" ? 14 : 30;
     setPeriodATo(today);
     setPeriodAFrom(shiftDayKey(today, -(span - 1)));
     setPeriodBTo(shiftDayKey(today, -span));
@@ -112,7 +262,7 @@ export function AnalyticsAndDoctorReportPage({
         pinnedMetrics,
         goals,
         goalHistory,
-        unitPrefs,
+        unitPrefs: activeUnitPrefs,
         entries,
         fromDay: periodAFrom,
         toDay: periodATo,
@@ -128,37 +278,49 @@ export function AnalyticsAndDoctorReportPage({
       pinnedMetrics,
       goals,
       goalHistory,
-      unitPrefs,
+      activeUnitPrefs,
       entries,
     ],
   );
 
-  const chartData = useMemo(
-    () =>
-      periodADays.map((d) => ({
-        day: formatShortDay(d.dayKey),
-        protein_g: d.totals.protein_g,
-        carbs_g: d.totals.carbs_g,
-        sodium_display:
-          unitPrefs.sodiumDisplay === "salt_g"
-            ? sodiumMgToSaltGrams(d.totals.sodium_mg)
-            : d.totals.sodium_mg,
-        water_display:
-          unitPrefs.waterUnit === "fl_oz" ? mlToFlOz(d.totals.water_ml) : d.totals.water_ml,
-      })),
-    [periodADays, unitPrefs],
+  const visibleMetrics: readonly MetricKey[] =
+    metricScope === "all" ? ALL_METRIC_KEYS : pinnedMetrics;
+
+  const weekdayWeekendMetrics: readonly MetricKey[] =
+    metricScope === "all"
+      ? ALL_METRIC_KEYS
+      : Array.from(new Set<MetricKey>(["calories", ...pinnedMetrics]));
+
+  const rangeStatsByMetric = useMemo(() => {
+    const out = {} as Record<MetricKey, ReturnType<typeof computeMetricRangeStats>>;
+    for (const m of ALL_METRIC_KEYS) {
+      out[m] = computeMetricRangeStats(periodADays, m);
+    }
+    return out;
+  }, [periodADays]);
+
+  const mealTimingNutrients = useMemo(
+    () => computeMealSlotNutrients({ entries, timeZone, fromDay: periodAFrom, toDay: periodATo }),
+    [entries, timeZone, periodAFrom, periodATo],
   );
 
-  const isDark = theme === "dark";
-  const gridStroke = isDark ? "#292524" : "#E7E5E0";
-  const axisColor = isDark ? "#A8A29E" : "#57534E";
-  const tooltipStyle = {
-    background: isDark ? "#1E1B18" : "#FFFFFF",
-    borderColor: isDark ? "#44403C" : "#E7E5E0",
-    color: isDark ? "#F5F5F4" : "#1C1917",
-    borderRadius: "12px",
-    fontSize: "12px",
-  };
+  const rankedFoods = useMemo(
+    () =>
+      rankFoodsByMetric({
+        entries,
+        timeZone,
+        fromDay: periodAFrom,
+        toDay: periodATo,
+        metric: patternFoodMetric,
+        limit: 10,
+      }),
+    [entries, timeZone, periodAFrom, periodATo, patternFoodMetric],
+  );
+
+  const patternTotal = mealTimingNutrients.totals[patternFoodMetric];
+  const lateNightPatternVal = mealTimingNutrients.lateNightTotals[patternFoodMetric];
+  const lateNightPatternPct =
+    patternTotal > 0 ? roundTo((lateNightPatternVal / patternTotal) * 100, 1) : 0;
 
   return (
     <div className="space-y-6">
@@ -168,7 +330,8 @@ export function AnalyticsAndDoctorReportPage({
             {heading}
           </h1>
           <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
-            Generated {formatLocalDateTime(report.generatedAtUtc, timeZone)}
+            Generated {formatLocalDateTime(report.generatedAtUtc, timeZone)} · {timeZone}
+            {allowedDateFromUtc || allowedDateToUtc ? " · Date-limited share" : ""}
           </p>
         </div>
 
@@ -178,7 +341,7 @@ export function AnalyticsAndDoctorReportPage({
             onClick={() =>
               downloadCsv(
                 `dishsense-daily-${periodAFrom}-${periodATo}.csv`,
-                exportDailySummaryCsv(periodADays, unitPrefs),
+                exportDailySummaryCsv(periodADays, activeUnitPrefs),
               )
             }
             className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-[#1E1B18] dark:text-stone-200 dark:hover:bg-stone-800"
@@ -191,7 +354,10 @@ export function AnalyticsAndDoctorReportPage({
             onClick={() =>
               downloadCsv(
                 `dishsense-itemized-${periodAFrom}-${periodATo}.csv`,
-                exportItemizedLogsCsv(entries, waterLogs, timeZone, unitPrefs),
+                exportItemizedLogsCsv(entries, waterLogs, timeZone, activeUnitPrefs, {
+                  fromDay: periodAFrom,
+                  toDay: periodATo,
+                }),
               )
             }
             className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-[#1E1B18] dark:text-stone-200 dark:hover:bg-stone-800"
@@ -212,42 +378,61 @@ export function AnalyticsAndDoctorReportPage({
 
       <ClinicalReportDisclaimerBanner />
 
-      {/* Date Range Comparison Picker */}
+      {/* Date Range, Scope & Unit Controls */}
       <div className="no-print soft-card space-y-4 rounded-3xl border border-stone-200/80 bg-white p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => applyPreset("7d")}
-            className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-              rangePreset === "7d"
-                ? "bg-teal-700 text-white"
-                : "bg-stone-100 text-stone-600 hover:bg-stone-200 dark:bg-stone-800 dark:text-stone-300"
-            }`}
-          >
-            Last 7d vs Prior 7d
-          </button>
-          <button
-            type="button"
-            onClick={() => applyPreset("14d")}
-            className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-              rangePreset === "14d"
-                ? "bg-teal-700 text-white"
-                : "bg-stone-100 text-stone-600 hover:bg-stone-200 dark:bg-stone-800 dark:text-stone-300"
-            }`}
-          >
-            Last 14d vs Prior 14d
-          </button>
-          <button
-            type="button"
-            onClick={() => setRangePreset("custom")}
-            className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-              rangePreset === "custom"
-                ? "bg-teal-700 text-white"
-                : "bg-stone-100 text-stone-600 hover:bg-stone-200 dark:bg-stone-800 dark:text-stone-300"
-            }`}
-          >
-            Custom dates
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: "today", label: "Today" },
+                { id: "7d", label: "Last 7d" },
+                { id: "14d", label: "Last 14d" },
+                { id: "30d", label: "Last 30d" },
+                { id: "all", label: "All logged" },
+                { id: "custom", label: "Custom dates" },
+              ] as const
+            ).map((btn) => (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() =>
+                  btn.id === "custom" ? setRangePreset("custom") : applyPreset(btn.id)
+                }
+                className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  rangePreset === btn.id
+                    ? "bg-teal-700 text-white"
+                    : "bg-stone-100 text-stone-600 hover:bg-stone-200 dark:bg-stone-800 dark:text-stone-300"
+                }`}
+              >
+                {btn.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex rounded-xl bg-stone-100 p-1 dark:bg-stone-900">
+            <button
+              type="button"
+              onClick={() => setMetricScope("all")}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                metricScope === "all"
+                  ? "bg-white text-stone-900 shadow-xs dark:bg-[#2A2622] dark:text-stone-50"
+                  : "text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200"
+              }`}
+            >
+              All Nutrients ({ALL_METRIC_KEYS.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMetricScope("pinned")}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                metricScope === "pinned"
+                  ? "bg-white text-stone-900 shadow-xs dark:bg-[#2A2622] dark:text-stone-50"
+                  : "text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200"
+              }`}
+            >
+              Tracked Goals ({pinnedMetrics.length})
+            </button>
+          </div>
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
@@ -304,160 +489,210 @@ export function AnalyticsAndDoctorReportPage({
             </div>
           </div>
         </div>
+
+        {/* Viewer-Local Display Units */}
+        <div className="flex flex-wrap items-center gap-4 border-t border-stone-100 pt-3 text-xs dark:border-stone-800">
+          <span className="font-medium text-stone-500 dark:text-stone-400">Display units:</span>
+          <div className="inline-flex items-center gap-1 rounded-full bg-stone-100 p-0.5 dark:bg-stone-900">
+            <button
+              type="button"
+              onClick={() => setActiveUnitPrefs((prev) => ({ ...prev, waterUnit: "fl_oz" }))}
+              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                activeUnitPrefs.waterUnit === "fl_oz"
+                  ? "bg-white text-stone-900 shadow-xs dark:bg-[#2A2622] dark:text-stone-50"
+                  : "text-stone-500 hover:text-stone-800 dark:text-stone-400"
+              }`}
+            >
+              Water: fl oz
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveUnitPrefs((prev) => ({ ...prev, waterUnit: "ml" }))}
+              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                activeUnitPrefs.waterUnit === "ml"
+                  ? "bg-white text-stone-900 shadow-xs dark:bg-[#2A2622] dark:text-stone-50"
+                  : "text-stone-500 hover:text-stone-800 dark:text-stone-400"
+              }`}
+            >
+              Water: mL
+            </button>
+          </div>
+          <div className="inline-flex items-center gap-1 rounded-full bg-stone-100 p-0.5 dark:bg-stone-900">
+            <button
+              type="button"
+              onClick={() =>
+                setActiveUnitPrefs((prev) => ({ ...prev, sodiumDisplay: "sodium_mg" }))
+              }
+              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                activeUnitPrefs.sodiumDisplay === "sodium_mg"
+                  ? "bg-white text-stone-900 shadow-xs dark:bg-[#2A2622] dark:text-stone-50"
+                  : "text-stone-500 hover:text-stone-800 dark:text-stone-400"
+              }`}
+            >
+              Sodium (mg)
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setActiveUnitPrefs((prev) => ({ ...prev, sodiumDisplay: "salt_g" }))
+              }
+              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                activeUnitPrefs.sodiumDisplay === "salt_g"
+                  ? "bg-white text-stone-900 shadow-xs dark:bg-[#2A2622] dark:text-stone-50"
+                  : "text-stone-500 hover:text-stone-800 dark:text-stone-400"
+              }`}
+            >
+              Salt (g)
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Period Comparison Table */}
       <section className="print-card soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
-        <h2 className="mb-4 text-sm font-semibold text-stone-900 dark:text-stone-50 print:text-stone-900">
-          Period Comparison ({report.periodALabel} vs {report.periodBLabel})
-        </h2>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-stone-900 dark:text-stone-50 print:text-stone-900">
+            Period Comparison ({report.periodALabel} vs {report.periodBLabel})
+          </h2>
+          <span className="no-print text-[11px] text-stone-400">
+            Click any nutrient row to focus the trend chart below
+          </span>
+        </div>
         <div className="overflow-x-auto">
-        <table className="w-full min-w-[600px] text-left text-xs">
-          <thead className="border-b border-stone-200 text-stone-500 dark:border-stone-800 dark:text-stone-400">
-            <tr>
-              <th className="py-2.5 pr-3 font-medium">Metric</th>
-              <th className="py-2.5 pr-3 font-medium">
-                Current Avg ({report.comparison.periodADayCount}d)
-              </th>
-              <th className="py-2.5 pr-3 font-medium">
-                Prior Avg ({report.comparison.periodBDayCount}d)
-              </th>
-              <th className="py-2.5 pr-3 font-medium">Change</th>
-              <th className="py-2.5 pr-3 font-medium">On Target (Curr)</th>
-              <th className="py-2.5 font-medium">On Target (Prior)</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-stone-100 dark:divide-stone-800/80">
-            {pinnedMetrics.map((metric) => {
-              const s = report.comparison.metrics[metric];
-              return (
-                <tr key={metric}>
-                  <td className="py-3 pr-3 font-semibold text-stone-800 dark:text-stone-100 print:text-stone-900">
-                    {METRIC_LABELS[metric].label}
-                  </td>
-                  <td className="py-3 pr-3 tabular-nums text-stone-900 dark:text-stone-50 print:text-stone-900">
-                    {displayMetricAvg(metric, s.periodAAvg, unitPrefs)}
-                  </td>
-                  <td className="py-3 pr-3 tabular-nums text-stone-500 dark:text-stone-400 print:text-stone-700">
-                    {displayMetricAvg(metric, s.periodBAvg, unitPrefs)}
-                  </td>
-                  <td className="py-3 pr-3 tabular-nums font-medium text-teal-700 dark:text-teal-300 print:text-stone-900">
-                    {s.deltaAbsolute >= 0 ? "+" : ""}
-                    {displayMetricAvg(metric, s.deltaAbsolute, unitPrefs)}
-                    {s.deltaPercent !== null
-                      ? ` (${s.deltaPercent >= 0 ? "+" : ""}${s.deltaPercent}%)`
-                      : ""}
-                  </td>
-                  <td className="py-3 pr-3 tabular-nums text-stone-700 dark:text-stone-300 print:text-stone-700">
-                    {s.periodACompliancePct !== null
-                      ? `${s.periodACompliancePct}%${
-                          s.periodAEligibleDays !== null
-                            ? ` (${s.periodACompliantDays}/${s.periodAEligibleDays}d)`
-                            : ""
-                        }`
-                      : "—"}
-                  </td>
-                  <td className="py-3 tabular-nums text-stone-500 dark:text-stone-400 print:text-stone-700">
-                    {s.periodBCompliancePct !== null
-                      ? `${s.periodBCompliancePct}%${
-                          s.periodBEligibleDays !== null
-                            ? ` (${s.periodBCompliantDays}/${s.periodBEligibleDays}d)`
-                            : ""
-                        }`
-                      : "—"}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+          <table className="w-full min-w-[780px] text-left text-xs">
+            <thead className="border-b border-stone-200 text-stone-500 dark:border-stone-800 dark:text-stone-400">
+              <tr>
+                <th className="py-2.5 pr-3 font-medium">Nutrient</th>
+                <th className="py-2.5 pr-3 font-medium">
+                  Current Avg ({report.comparison.periodADayCount}d)
+                </th>
+                <th className="py-2.5 pr-3 font-medium">Daily Range (Min–Max)</th>
+                <th className="py-2.5 pr-3 font-medium">
+                  Prior Avg ({report.comparison.periodBDayCount}d)
+                </th>
+                <th className="py-2.5 pr-3 font-medium">Change</th>
+                <th className="py-2.5 pr-3 font-medium">On Target (Current)</th>
+                <th className="py-2.5 font-medium">On Target (Prior)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-stone-100 dark:divide-stone-800/80">
+              {visibleMetrics.map((metric) => {
+                const s = report.comparison.metrics[metric];
+                const rs = rangeStatsByMetric[metric];
+                const isPinned = pinnedMetrics.includes(metric);
+                const isFocused = focusedMetric === metric;
+                return (
+                  <tr
+                    key={metric}
+                    onClick={() => handleSelectMetric(metric)}
+                    className={`cursor-pointer transition-colors ${
+                      isFocused
+                        ? "bg-teal-50/70 dark:bg-teal-950/30"
+                        : "hover:bg-[#FAF8F5] dark:hover:bg-[#24201C]"
+                    }`}
+                  >
+                    <td className="py-3 pr-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-stone-800 dark:text-stone-100 print:text-stone-900">
+                          {metricDisplayName(metric, activeUnitPrefs)}
+                        </span>
+                        {isPinned && (
+                          <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
+                            Pinned
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-stone-400">
+                        {formatGoalSummary(metric, goals[metric], activeUnitPrefs)}
+                      </div>
+                    </td>
+                    <td className="py-3 pr-3 tabular-nums text-stone-900 dark:text-stone-50 print:text-stone-900">
+                      {formatMetricValue(metric, s.periodAAvg, activeUnitPrefs)}
+                    </td>
+                    <td className="py-3 pr-3 tabular-nums text-stone-500 dark:text-stone-400 print:text-stone-700">
+                      {rs.min !== null && rs.max !== null
+                        ? `${formatMetricValue(metric, rs.min, activeUnitPrefs)} – ${formatMetricValue(metric, rs.max, activeUnitPrefs)}`
+                        : "—"}
+                    </td>
+                    <td className="py-3 pr-3 tabular-nums text-stone-500 dark:text-stone-400 print:text-stone-700">
+                      {formatMetricValue(metric, s.periodBAvg, activeUnitPrefs)}
+                    </td>
+                    <td className="py-3 pr-3 tabular-nums font-medium text-teal-700 dark:text-teal-300 print:text-stone-900">
+                      {s.deltaAbsolute >= 0 ? "+" : ""}
+                      {formatMetricValue(metric, s.deltaAbsolute, activeUnitPrefs)}
+                      {s.deltaPercent !== null
+                        ? ` (${s.deltaPercent >= 0 ? "+" : ""}${s.deltaPercent}%)`
+                        : ""}
+                    </td>
+                    <td className="py-3 pr-3 tabular-nums text-stone-700 dark:text-stone-300 print:text-stone-700">
+                      {s.periodACompliancePct !== null
+                        ? `${s.periodACompliancePct}%${
+                            s.periodAEligibleDays !== null
+                              ? ` (${s.periodACompliantDays}/${s.periodAEligibleDays} days)`
+                              : ""
+                          }`
+                        : "—"}
+                    </td>
+                    <td className="py-3 tabular-nums text-stone-500 dark:text-stone-400 print:text-stone-700">
+                      {s.periodBCompliancePct !== null
+                        ? `${s.periodBCompliancePct}%${
+                            s.periodBEligibleDays !== null
+                              ? ` (${s.periodBCompliantDays}/${s.periodBEligibleDays} days)`
+                              : ""
+                          }`
+                        : "—"}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       </section>
 
-      {/* Theme-Aware Charts */}
-      <section className="print-card grid gap-4 lg:grid-cols-2">
-        <div className="soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
-          <h3 className="mb-3 text-xs font-semibold text-stone-500 dark:text-stone-400">
-            Daily Protein &amp; Carbs (g)
-          </h3>
-          <div className="h-60 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
-                <XAxis dataKey="day" stroke={axisColor} fontSize={11} />
-                <YAxis stroke={axisColor} fontSize={11} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Bar
-                  dataKey="protein_g"
-                  name="Protein (g)"
-                  fill="#0D9488"
-                  radius={[6, 6, 0, 0]}
-                  maxBarSize={44}
-                  isAnimationActive={false}
-                />
-                <Bar
-                  dataKey="carbs_g"
-                  name="Carbs (g)"
-                  fill="#D97706"
-                  radius={[6, 6, 0, 0]}
-                  maxBarSize={44}
-                  isAnimationActive={false}
-                />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
-          <h3 className="mb-3 text-xs font-semibold text-stone-500 dark:text-stone-400">
-            Daily {unitPrefs.sodiumDisplay === "salt_g" ? "Salt (g)" : "Sodium (mg)"} &amp; Water (
-            {unitPrefs.waterUnit === "fl_oz" ? "fl oz" : "mL"})
-          </h3>
-          <div className="h-60 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
-                <XAxis dataKey="day" stroke={axisColor} fontSize={11} />
-                <YAxis yAxisId="sodium" stroke="#EA580C" fontSize={11} />
-                <YAxis yAxisId="water" orientation="right" stroke="#0284C7" fontSize={11} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Bar
-                  yAxisId="sodium"
-                  dataKey="sodium_display"
-                  name={unitPrefs.sodiumDisplay === "salt_g" ? "Salt (g)" : "Sodium (mg)"}
-                  fill="#EA580C"
-                  radius={[6, 6, 0, 0]}
-                  maxBarSize={44}
-                  isAnimationActive={false}
-                />
-                <Bar
-                  yAxisId="water"
-                  dataKey="water_display"
-                  name={unitPrefs.waterUnit === "fl_oz" ? "Water (fl oz)" : "Water (mL)"}
-                  fill="#0284C7"
-                  radius={[6, 6, 0, 0]}
-                  maxBarSize={44}
-                  isAnimationActive={false}
-                />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </section>
+      {/* Interactive Nutrient Explorer Chart */}
+      <ReportNutrientExplorer
+        periodADays={periodADays}
+        focusedMetric={focusedMetric}
+        onSelectMetric={handleSelectMetric}
+        pinnedMetrics={pinnedMetrics}
+        goals={goals}
+        unitPrefs={activeUnitPrefs}
+        theme={theme}
+        periodLabel={report.periodALabel}
+      />
 
       {/* Patterns & Data Quality */}
       {report.insights && (
         <section className="print-card space-y-4">
-          <h2 className="text-sm font-semibold text-stone-900 dark:text-stone-50 print:text-stone-900">
-            Patterns &amp; Data Quality ({report.periodALabel})
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-stone-900 dark:text-stone-50 print:text-stone-900">
+              Patterns &amp; Data Quality ({report.periodALabel})
+            </h2>
+            <label className="no-print inline-flex items-center gap-2 text-xs text-stone-600 dark:text-stone-300">
+              <span>Breakdown nutrient:</span>
+              <select
+                value={patternFoodMetric}
+                onChange={(e) => {
+                  const next = e.target.value as FoodMetricKey;
+                  setPatternFoodMetric(next);
+                  setFocusedMetric(next);
+                }}
+                className="rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-800 dark:border-stone-700 dark:bg-[#1E1B18] dark:text-stone-100"
+              >
+                {ALL_FOOD_METRIC_KEYS.map((key) => (
+                  <option key={key} value={key}>
+                    {metricDisplayName(key, activeUnitPrefs)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
             {/* Weekday vs Weekend */}
             <div className="soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
-              <div className="mb-3 flex items-center justify-between">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-stone-500 dark:text-stone-400">
                   Weekday vs. Weekend Averages
                 </h3>
@@ -472,116 +707,146 @@ export function AnalyticsAndDoctorReportPage({
                     : "weekends"}
                 </span>
               </div>
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-stone-100 text-stone-400 dark:border-stone-800">
-                  <tr>
-                    <th className="py-1.5 font-medium">Metric</th>
-                    <th className="py-1.5 font-medium">Weekday</th>
-                    <th className="py-1.5 font-medium">Weekend</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-stone-100 dark:divide-stone-800/80">
-                  {Array.from(new Set<MetricKey>(["calories", ...pinnedMetrics])).map((metric) => {
-                    const row = report.insights!.weekdayVsWeekend.metrics[metric];
-                    return (
-                      <tr key={metric}>
-                        <td className="py-2 font-medium text-stone-800 dark:text-stone-100 print:text-stone-900">
-                          {METRIC_LABELS[metric].label}
-                        </td>
-                        <td className="py-2 tabular-nums text-stone-600 dark:text-stone-300">
-                          {row.weekdayAvg !== null
-                            ? displayMetricAvg(metric, row.weekdayAvg, unitPrefs)
-                            : "—"}
-                        </td>
-                        <td className="py-2 tabular-nums text-stone-600 dark:text-stone-300">
-                          {row.weekendAvg !== null
-                            ? displayMetricAvg(metric, row.weekendAvg, unitPrefs)
-                            : "—"}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[380px] text-left text-xs">
+                  <thead className="border-b border-stone-100 text-stone-400 dark:border-stone-800">
+                    <tr>
+                      <th className="py-1.5 pr-2 font-medium">Nutrient</th>
+                      <th className="py-1.5 pr-2 font-medium">Weekday</th>
+                      <th className="py-1.5 pr-2 font-medium">Weekend</th>
+                      <th className="py-1.5 font-medium">Difference</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100 dark:divide-stone-800/80">
+                    {weekdayWeekendMetrics.map((metric) => {
+                      const row = report.insights!.weekdayVsWeekend.metrics[metric];
+                      const diff =
+                        row.weekdayAvg !== null && row.weekendAvg !== null
+                          ? row.weekendAvg - row.weekdayAvg
+                          : null;
+                      return (
+                        <tr key={metric}>
+                          <td className="py-2 pr-2 font-medium text-stone-800 dark:text-stone-100 print:text-stone-900">
+                            {metricDisplayName(metric, activeUnitPrefs)}
+                          </td>
+                          <td className="py-2 pr-2 tabular-nums text-stone-600 dark:text-stone-300">
+                            {row.weekdayAvg !== null
+                              ? formatMetricValue(metric, row.weekdayAvg, activeUnitPrefs)
+                              : "—"}
+                          </td>
+                          <td className="py-2 pr-2 tabular-nums text-stone-600 dark:text-stone-300">
+                            {row.weekendAvg !== null
+                              ? formatMetricValue(metric, row.weekendAvg, activeUnitPrefs)
+                              : "—"}
+                          </td>
+                          <td className="py-2 tabular-nums text-teal-700 dark:text-teal-300 print:text-stone-700">
+                            {diff !== null
+                              ? `${diff >= 0 ? "+" : ""}${formatMetricValue(metric, diff, activeUnitPrefs)}`
+                              : "—"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
-            {/* Meal Timing & Late-Night Share */}
+            {/* Meal Timing & Late-Night Share (Selectable Nutrient) */}
             <div className="soft-card min-w-0 space-y-4 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
               <h3 className="text-xs font-semibold text-stone-500 dark:text-stone-400">
-                Meal Timing &amp; Late-Night Share
+                Meal Timing &amp; Late-Night Share —{" "}
+                {metricDisplayName(patternFoodMetric, activeUnitPrefs)}
               </h3>
               <div className="space-y-2.5">
-                {report.insights.mealSlotShares.map((slot) => (
-                  <div key={slot.slot} className="space-y-1 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium capitalize text-stone-700 dark:text-stone-200 print:text-stone-900">
-                        {slot.slot}
-                      </span>
-                      <span className="tabular-nums text-stone-500 dark:text-stone-400">
-                        {slot.calories} calories ({slot.calorieSharePct}%) · {slot.entryCount} meal(s)
-                      </span>
+                {mealTimingNutrients.slots.map((slot) => {
+                  const val = slot.totals[patternFoodMetric];
+                  const pct = patternTotal > 0 ? roundTo((val / patternTotal) * 100, 1) : 0;
+                  return (
+                    <div key={slot.slot} className="space-y-1 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium capitalize text-stone-700 dark:text-stone-200 print:text-stone-900">
+                          {slot.slot}
+                        </span>
+                        <span className="tabular-nums text-stone-500 dark:text-stone-400">
+                          {formatMetricValue(patternFoodMetric, val, activeUnitPrefs)} ({pct}%) ·{" "}
+                          {slot.entryCount} {slot.entryCount === 1 ? "meal" : "meals"}
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-stone-100 dark:bg-stone-800">
+                        <div
+                          className="h-full rounded-full bg-teal-600 dark:bg-teal-500"
+                          style={{ width: `${Math.min(100, pct)}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-stone-100 dark:bg-stone-800">
-                      <div
-                        className="h-full rounded-full bg-teal-600 dark:bg-teal-500"
-                        style={{ width: `${Math.min(100, slot.calorieSharePct)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
-              <div className="flex items-center justify-between rounded-2xl bg-[#FAF8F5] px-3.5 py-2.5 text-xs dark:bg-[#24201C]">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#FAF8F5] px-3.5 py-2.5 text-xs dark:bg-[#24201C]">
                 <span className="font-medium text-stone-700 dark:text-stone-200 print:text-stone-900">
                   Logged at or after 8:00 PM local
                 </span>
                 <span className="font-semibold tabular-nums text-stone-900 dark:text-stone-100 print:text-stone-900">
-                  {report.insights.lateNight.calorieSharePct}% (
-                  {report.insights.lateNight.calories} calories)
+                  {lateNightPatternPct}% (
+                  {formatMetricValue(patternFoodMetric, lateNightPatternVal, activeUnitPrefs)})
                 </span>
               </div>
             </div>
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            {/* Top 10 Foods */}
+            {/* Top 10 Foods by Selected Nutrient */}
             <div className="soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-5 dark:border-stone-800 dark:bg-[#1E1B18]">
               <h3 className="mb-3 text-xs font-semibold text-stone-500 dark:text-stone-400">
-                Top 10 Foods by Calories
+                Top 10 Foods by {metricDisplayName(patternFoodMetric, activeUnitPrefs)}
               </h3>
-              {report.insights.topFoods.length === 0 ? (
+              {rankedFoods.length === 0 ? (
                 <p className="text-xs text-stone-400">No completed meals in this range.</p>
               ) : (
                 <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-stone-100 text-stone-400 dark:border-stone-800">
-                    <tr>
-                      <th className="py-1.5 pr-2 font-medium">#</th>
-                      <th className="py-1.5 pr-2 font-medium">Food</th>
-                      <th className="py-1.5 pr-2 font-medium">Logged</th>
-                      <th className="py-1.5 pr-2 font-medium">Avg</th>
-                      <th className="py-1.5 font-medium">Total</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-stone-100 dark:divide-stone-800/80">
-                    {report.insights.topFoods.map((food, idx) => (
-                      <tr key={food.name}>
-                        <td className="py-2 pr-2 tabular-nums text-stone-400">{idx + 1}</td>
-                        <td className="py-2 pr-2 font-medium text-stone-800 dark:text-stone-100 print:text-stone-900">
-                          {food.name}
-                        </td>
-                        <td className="py-2 pr-2 tabular-nums text-stone-500 dark:text-stone-400">
-                          {food.count}×
-                        </td>
-                        <td className="py-2 pr-2 tabular-nums text-stone-500 dark:text-stone-400">
-                          {food.avgCalories} calories
-                        </td>
-                        <td className="py-2 tabular-nums font-medium text-stone-800 dark:text-stone-100 print:text-stone-900">
-                          {food.totalCalories} calories
-                        </td>
+                  <table className="w-full min-w-[440px] text-left text-xs">
+                    <thead className="border-b border-stone-100 text-stone-400 dark:border-stone-800">
+                      <tr>
+                        <th className="py-1.5 pr-2 font-medium">#</th>
+                        <th className="py-1.5 pr-2 font-medium">Food</th>
+                        <th className="py-1.5 pr-2 font-medium">Logged</th>
+                        <th className="py-1.5 pr-2 font-medium">Avg</th>
+                        <th className="py-1.5 pr-2 font-medium">Total</th>
+                        <th className="py-1.5 font-medium">
+                          {patternFoodMetric === "calories" ? "Protein" : "Calories"}
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100 dark:divide-stone-800/80">
+                      {rankedFoods.map((food, idx) => (
+                        <tr key={food.name}>
+                          <td className="py-2 pr-2 tabular-nums text-stone-400">{idx + 1}</td>
+                          <td className="py-2 pr-2 font-medium text-stone-800 dark:text-stone-100 print:text-stone-900">
+                            {food.name}
+                          </td>
+                          <td className="py-2 pr-2 tabular-nums text-stone-500 dark:text-stone-400">
+                            {food.count}×
+                          </td>
+                          <td className="py-2 pr-2 tabular-nums text-stone-500 dark:text-stone-400">
+                            {formatMetricValue(patternFoodMetric, food.avgValue, activeUnitPrefs)}
+                          </td>
+                          <td className="py-2 pr-2 tabular-nums font-medium text-stone-800 dark:text-stone-100 print:text-stone-900">
+                            {formatMetricValue(
+                              patternFoodMetric,
+                              food.totalValue,
+                              activeUnitPrefs,
+                            )}
+                          </td>
+                          <td className="py-2 tabular-nums text-stone-500 dark:text-stone-400">
+                            {patternFoodMetric === "calories"
+                              ? `${food.totalProteinG} g`
+                              : `${food.totalCalories.toLocaleString()} calories`}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>
@@ -606,7 +871,8 @@ export function AnalyticsAndDoctorReportPage({
                     {report.insights.confidenceSummary.high.calorieSharePct}%
                   </div>
                   <div className="text-[10px] text-stone-500 dark:text-stone-400">
-                    {report.insights.confidenceSummary.high.count} item(s)
+                    {report.insights.confidenceSummary.high.count}{" "}
+                    {report.insights.confidenceSummary.high.count === 1 ? "item" : "items"}
                   </div>
                 </div>
                 <div className="min-w-0 rounded-2xl border border-amber-200/70 bg-amber-50/50 p-2.5 sm:p-3 dark:border-amber-500/20 dark:bg-amber-950/20">
@@ -617,7 +883,8 @@ export function AnalyticsAndDoctorReportPage({
                     {report.insights.confidenceSummary.medium.calorieSharePct}%
                   </div>
                   <div className="text-[10px] text-stone-500 dark:text-stone-400">
-                    {report.insights.confidenceSummary.medium.count} item(s)
+                    {report.insights.confidenceSummary.medium.count}{" "}
+                    {report.insights.confidenceSummary.medium.count === 1 ? "item" : "items"}
                   </div>
                 </div>
                 <div className="min-w-0 rounded-2xl border border-stone-200 bg-stone-50 p-2.5 sm:p-3 dark:border-stone-700 dark:bg-stone-900">
@@ -628,7 +895,8 @@ export function AnalyticsAndDoctorReportPage({
                     {report.insights.confidenceSummary.low.calorieSharePct}%
                   </div>
                   <div className="text-[10px] text-stone-500 dark:text-stone-400">
-                    {report.insights.confidenceSummary.low.count} item(s)
+                    {report.insights.confidenceSummary.low.count}{" "}
+                    {report.insights.confidenceSummary.low.count === 1 ? "item" : "items"}
                   </div>
                 </div>
               </div>
@@ -637,9 +905,7 @@ export function AnalyticsAndDoctorReportPage({
                 report.insights.confidenceSummary.lowConfidenceWarning) && (
                 <div className="rounded-2xl border border-amber-300/80 bg-amber-50 px-3.5 py-2.5 text-[11px] leading-relaxed text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200">
                   {report.insights.confidenceSummary.lowCoverageWarning && (
-                    <p>
-                      Data gap: fewer than half of the days in this range have meals logged.
-                    </p>
+                    <p>Data gap: fewer than half of the days in this range have meals logged.</p>
                   )}
                   {report.insights.confidenceSummary.lowConfidenceWarning && (
                     <p>
@@ -654,68 +920,19 @@ export function AnalyticsAndDoctorReportPage({
         </section>
       )}
 
-      {/* Daily Totals Table */}
-      <section className="print-card soft-card min-w-0 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
-        <h2 className="mb-4 text-sm font-semibold text-stone-900 dark:text-stone-50 print:text-stone-900">
-          Daily Totals
-        </h2>
-        <div className="overflow-x-auto">
-        <table className="w-full min-w-[640px] text-left text-xs">
-          <thead className="border-b border-stone-200 text-stone-500 dark:border-stone-800 dark:text-stone-400">
-            <tr>
-              <th className="py-2.5 pr-3 font-medium">Date</th>
-              <th className="py-2.5 pr-3 font-medium">Meals</th>
-              <th className="py-2.5 pr-3 font-medium">Calories</th>
-              <th className="py-2.5 pr-3 font-medium">Protein</th>
-              <th className="py-2.5 pr-3 font-medium">Carbs</th>
-              <th className="py-2.5 pr-3 font-medium">Sugar</th>
-              <th className="py-2.5 pr-3 font-medium">Fiber</th>
-              <th className="py-2.5 pr-3 font-medium">Fat</th>
-              <th className="py-2.5 pr-3 font-medium">
-                {unitPrefs.sodiumDisplay === "salt_g" ? "Salt" : "Sodium"}
-              </th>
-              <th className="py-2.5 font-medium">Water</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-stone-100 dark:divide-stone-800/80">
-            {periodADays.map((d) => (
-              <tr key={d.dayKey}>
-                <td className="py-2.5 pr-3 font-medium text-stone-900 dark:text-stone-100 print:text-stone-900">
-                  {d.dayKey}
-                </td>
-                <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
-                  {d.entryCount}
-                </td>
-                <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
-                  {d.totals.calories} calories
-                </td>
-                <td className="py-2.5 pr-3 tabular-nums font-medium text-teal-700 dark:text-teal-300 print:text-stone-900">
-                  {d.totals.protein_g} g
-                </td>
-                <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
-                  {d.totals.carbs_g} g
-                </td>
-                <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
-                  {d.totals.sugar_g} g
-                </td>
-                <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
-                  {d.totals.fiber_g} g
-                </td>
-                <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
-                  {d.totals.fat_g} g
-                </td>
-                <td className="py-2.5 pr-3 tabular-nums text-stone-600 dark:text-stone-300">
-                  {formatSodiumValue(d.totals.sodium_mg, unitPrefs.sodiumDisplay)}
-                </td>
-                <td className="py-2.5 tabular-nums font-medium text-sky-700 dark:text-sky-300 print:text-stone-900">
-                  {formatWaterValue(d.totals.water_ml, unitPrefs.waterUnit)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        </div>
-      </section>
+      {/* Granular Daily Totals & Meal-by-Meal Drill-Down */}
+      <ReportGranularLog
+        periodADays={periodADays}
+        entries={entries}
+        waterLogs={waterLogs}
+        timeZone={timeZone}
+        fromDay={periodAFrom}
+        toDay={periodATo}
+        unitPrefs={activeUnitPrefs}
+        focusedMetric={focusedMetric}
+        includePhotos={includePhotos}
+        isSharedView={isSharedView}
+      />
     </div>
   );
 }

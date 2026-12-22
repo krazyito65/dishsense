@@ -139,7 +139,7 @@ function addNutrients(target: NutrientProfile, source: NutrientProfile): void {
   target.cholesterol_mg += source.cholesterol_mg;
 }
 
-function roundTotals(t: DailyMetricTotals): DailyMetricTotals {
+function roundNutrients(t: NutrientProfile): NutrientProfile {
   return {
     calories: Math.round(t.calories),
     protein_g: roundTo(t.protein_g, 1),
@@ -151,8 +151,38 @@ function roundTotals(t: DailyMetricTotals): DailyMetricTotals {
     net_carbs_g: roundTo(t.net_carbs_g, 1),
     saturated_fat_g: roundTo(t.saturated_fat_g, 1),
     cholesterol_mg: Math.round(t.cholesterol_mg),
+  };
+}
+
+function roundTotals(t: DailyMetricTotals): DailyMetricTotals {
+  return {
+    ...roundNutrients(t),
     water_ml: Math.round(t.water_ml),
   };
+}
+
+export type FoodMetricKey = Exclude<MetricKey, "water_ml">;
+
+export const ALL_FOOD_METRIC_KEYS: readonly FoodMetricKey[] = [
+  "calories",
+  "protein_g",
+  "carbs_g",
+  "net_carbs_g",
+  "fiber_g",
+  "sugar_g",
+  "fat_g",
+  "saturated_fat_g",
+  "cholesterol_mg",
+  "sodium_mg",
+];
+
+function metricDecimals(metric: MetricKey): number {
+  return metric === "calories" ||
+    metric === "sodium_mg" ||
+    metric === "cholesterol_mg" ||
+    metric === "water_ml"
+    ? 0
+    : 1;
 }
 
 /**
@@ -691,11 +721,252 @@ export function exportDailySummaryCsv(days: readonly DailySummary[], unitPrefs: 
   return [header, ...rows].map((row) => row.map(escapeCsvCell).join(",")).join("\r\n");
 }
 
+export interface MetricRangeStats {
+  metric: MetricKey;
+  eligibleDays: number;
+  total: number;
+  avg: number;
+  median: number | null;
+  min: number | null;
+  max: number | null;
+  minDayKey: string | null;
+  maxDayKey: string | null;
+}
+
+/**
+ * Computes distribution stats (total, average, median, min/max with dates) for a single metric.
+ * Food nutrients ignore water-only days; water_ml includes every day in the provided summary slice.
+ */
+export function computeMetricRangeStats(
+  days: readonly DailySummary[],
+  metric: MetricKey,
+): MetricRangeStats {
+  const eligible = eligibleDaysForMetric(days, metric);
+  if (eligible.length === 0) {
+    return {
+      metric,
+      eligibleDays: 0,
+      total: 0,
+      avg: 0,
+      median: null,
+      min: null,
+      max: null,
+      minDayKey: null,
+      maxDayKey: null,
+    };
+  }
+
+  const decimals = metricDecimals(metric);
+  const rawValues = eligible.map((d) => d.totals[metric]);
+  const sorted = [...rawValues].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const rawMedian =
+    sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+
+  let minDay = eligible[0]!;
+  let maxDay = eligible[0]!;
+  let sum = 0;
+  for (const d of eligible) {
+    const val = d.totals[metric];
+    sum += val;
+    if (val < minDay.totals[metric]) minDay = d;
+    if (val > maxDay.totals[metric]) maxDay = d;
+  }
+
+  return {
+    metric,
+    eligibleDays: eligible.length,
+    total: roundTo(sum, decimals),
+    avg: roundTo(sum / eligible.length, decimals),
+    median: roundTo(rawMedian, decimals),
+    min: roundTo(minDay.totals[metric], decimals),
+    max: roundTo(maxDay.totals[metric], decimals),
+    minDayKey: minDay.dayKey,
+    maxDayKey: maxDay.dayKey,
+  };
+}
+
+export interface FoodNutrientRankRow {
+  name: string;
+  count: number;
+  totalValue: number;
+  avgValue: number;
+  totalCalories: number;
+  totalProteinG: number;
+  totals: NutrientProfile;
+}
+
+/**
+ * Ranks completed food items within [fromDay, toDay] descending by any food nutrient.
+ */
+export function rankFoodsByMetric(params: {
+  entries: readonly FoodEntry[];
+  timeZone: string;
+  fromDay: string;
+  toDay: string;
+  metric: FoodMetricKey;
+  limit?: number;
+}): FoodNutrientRankRow[] {
+  const maxRows = params.limit ?? 10;
+  const groups = new Map<
+    string,
+    { displayName: string; count: number; totals: NutrientProfile }
+  >();
+
+  for (const entry of params.entries) {
+    if (entry.status !== "completed") continue;
+    const dayKey = getLocalDayKey(entry.loggedAtUtc, params.timeZone);
+    if (dayKey < params.fromDay || dayKey > params.toDay) continue;
+
+    for (const item of entry.items) {
+      const trimmed = item.name.trim() || "Unnamed dish";
+      const key = trimmed.toLowerCase();
+      let group = groups.get(key);
+      if (!group) {
+        group = { displayName: trimmed, count: 0, totals: emptyNutrientProfile() };
+        groups.set(key, group);
+      }
+      group.count += 1;
+      addNutrients(group.totals, item.nutrients);
+    }
+  }
+
+  const decimals = metricDecimals(params.metric);
+  return Array.from(groups.values())
+    .map((g) => {
+      const rounded = roundNutrients(g.totals);
+      return {
+        name: g.displayName,
+        count: g.count,
+        totalValue: roundTo(g.totals[params.metric], decimals),
+        avgValue: roundTo(g.totals[params.metric] / g.count, decimals),
+        totalCalories: rounded.calories,
+        totalProteinG: rounded.protein_g,
+        totals: rounded,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.totalValue - a.totalValue ||
+        b.count - a.count ||
+        b.totalCalories - a.totalCalories,
+    )
+    .slice(0, maxRows);
+}
+
+export interface MealSlotNutrientRow {
+  slot: MealSlot;
+  entryCount: number;
+  totals: NutrientProfile;
+}
+
+export interface MealTimingNutrientBreakdown {
+  slots: MealSlotNutrientRow[];
+  totals: NutrientProfile;
+  lateNightEntryCount: number;
+  lateNightTotals: NutrientProfile;
+  cutoffHourLocal: number;
+}
+
+/**
+ * Aggregates completed entries in [fromDay, toDay] across all 10 food nutrients
+ * by meal slot and late-night window (>= 20:00 local time).
+ */
+export function computeMealSlotNutrients(params: {
+  entries: readonly FoodEntry[];
+  timeZone: string;
+  fromDay: string;
+  toDay: string;
+}): MealTimingNutrientBreakdown {
+  const slotOrder: MealSlot[] = ["breakfast", "lunch", "dinner", "snack"];
+  const slotMap: Record<MealSlot, { entryCount: number; totals: NutrientProfile }> = {
+    breakfast: { entryCount: 0, totals: emptyNutrientProfile() },
+    lunch: { entryCount: 0, totals: emptyNutrientProfile() },
+    dinner: { entryCount: 0, totals: emptyNutrientProfile() },
+    snack: { entryCount: 0, totals: emptyNutrientProfile() },
+  };
+  const totalAcc = emptyNutrientProfile();
+  const lateAcc = emptyNutrientProfile();
+  let lateNightEntryCount = 0;
+
+  for (const entry of params.entries) {
+    if (entry.status !== "completed") continue;
+    const dayKey = getLocalDayKey(entry.loggedAtUtc, params.timeZone);
+    if (dayKey < params.fromDay || dayKey > params.toDay) continue;
+
+    slotMap[entry.mealSlot].entryCount += 1;
+    addNutrients(slotMap[entry.mealSlot].totals, entry.totals);
+    addNutrients(totalAcc, entry.totals);
+
+    if (getLocalHour(entry.loggedAtUtc, params.timeZone) >= 20) {
+      lateNightEntryCount += 1;
+      addNutrients(lateAcc, entry.totals);
+    }
+  }
+
+  return {
+    slots: slotOrder.map((slot) => ({
+      slot,
+      entryCount: slotMap[slot].entryCount,
+      totals: roundNutrients(slotMap[slot].totals),
+    })),
+    totals: roundNutrients(totalAcc),
+    lateNightEntryCount,
+    lateNightTotals: roundNutrients(lateAcc),
+    cutoffHourLocal: 20,
+  };
+}
+
+export interface MacroCalorieSplit {
+  proteinCalories: number;
+  carbsCalories: number;
+  fatCalories: number;
+  totalMacroCalories: number;
+  proteinPct: number;
+  carbsPct: number;
+  fatPct: number;
+}
+
+/**
+ * Computes calorie contribution percentages from protein (4/g), carbs (4/g), and fat (9/g).
+ */
+export function computeMacroCalorieSplit(
+  totals: Pick<NutrientProfile, "protein_g" | "carbs_g" | "fat_g">,
+): MacroCalorieSplit {
+  const proteinCalories = roundTo(totals.protein_g * 4, 1);
+  const carbsCalories = roundTo(totals.carbs_g * 4, 1);
+  const fatCalories = roundTo(totals.fat_g * 9, 1);
+  const totalMacroCalories = roundTo(proteinCalories + carbsCalories + fatCalories, 1);
+
+  if (totalMacroCalories <= 0) {
+    return {
+      proteinCalories: 0,
+      carbsCalories: 0,
+      fatCalories: 0,
+      totalMacroCalories: 0,
+      proteinPct: 0,
+      carbsPct: 0,
+      fatPct: 0,
+    };
+  }
+
+  return {
+    proteinCalories,
+    carbsCalories,
+    fatCalories,
+    totalMacroCalories,
+    proteinPct: roundTo((proteinCalories / totalMacroCalories) * 100, 1),
+    carbsPct: roundTo((carbsCalories / totalMacroCalories) * 100, 1),
+    fatPct: roundTo((fatCalories / totalMacroCalories) * 100, 1),
+  };
+}
+
 export function exportItemizedLogsCsv(
   entries: readonly FoodEntry[],
   waterLogs: readonly WaterLog[],
   timeZone: string,
   unitPrefs: UnitPrefs,
+  options?: { fromDay?: string; toDay?: string },
 ): string {
   const sodiumHeader = unitPrefs.sodiumDisplay === "salt_g" ? "Salt (g)" : "Sodium (mg)";
   const waterHeader = unitPrefs.waterUnit === "ml" ? "Water (mL)" : "Water (fl oz)";
@@ -707,18 +978,30 @@ export function exportItemizedLogsCsv(
     "Item / Dish",
     "Portion / Note",
     "Source",
+    "Confidence (%)",
+    "Edited",
     "Calories (kcal)",
     "Protein (g)",
     "Carbs (g)",
+    "Net Carbs (g)",
+    "Fiber (g)",
+    "Sugar (g)",
     "Fat (g)",
+    "Saturated Fat (g)",
+    "Cholesterol (mg)",
     sodiumHeader,
     waterHeader,
   ];
 
   const rows: Array<Array<string | number>> = [];
+  const fromDay = options?.fromDay;
+  const toDay = options?.toDay;
 
   for (const entry of entries) {
     if (entry.status !== "completed") continue;
+    const dayKey = getLocalDayKey(entry.loggedAtUtc, timeZone);
+    if (fromDay && dayKey < fromDay) continue;
+    if (toDay && dayKey > toDay) continue;
     const localTs = formatLocalDateTime(entry.loggedAtUtc, timeZone);
     for (const item of entry.items) {
       rows.push([
@@ -729,10 +1012,17 @@ export function exportItemizedLogsCsv(
         item.restaurant ? `${item.name} (${item.restaurant})` : item.name,
         item.portionDescription,
         item.source,
+        Math.round(item.confidence * 100),
+        entry.userEdited ? "yes" : "no",
         item.nutrients.calories,
         item.nutrients.protein_g,
         item.nutrients.carbs_g,
+        item.nutrients.net_carbs_g,
+        item.nutrients.fiber_g,
+        item.nutrients.sugar_g,
         item.nutrients.fat_g,
+        item.nutrients.saturated_fat_g,
+        item.nutrients.cholesterol_mg,
         unitPrefs.sodiumDisplay === "salt_g"
           ? sodiumMgToSaltGrams(item.nutrients.sodium_mg)
           : item.nutrients.sodium_mg,
@@ -742,6 +1032,9 @@ export function exportItemizedLogsCsv(
   }
 
   for (const log of waterLogs) {
+    const dayKey = getLocalDayKey(log.loggedAtUtc, timeZone);
+    if (fromDay && dayKey < fromDay) continue;
+    if (toDay && dayKey > toDay) continue;
     rows.push([
       formatLocalDateTime(log.loggedAtUtc, timeZone),
       log.loggedAtUtc,
@@ -750,6 +1043,13 @@ export function exportItemizedLogsCsv(
       "Water",
       log.note ?? "",
       log.source,
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
       "",
       "",
       "",
