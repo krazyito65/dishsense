@@ -6,6 +6,7 @@ import base64
 import contextlib
 import io
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any, Literal
@@ -15,6 +16,8 @@ from PIL import Image
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from .nutrition_grounding import GroundedFoodCandidate, NutrientValues, is_likely_alcoholic
+
+logger = logging.getLogger("dishsense_worker")
 
 SYSTEM_PROMPT = """You are DishSense, a clinical-grade culinary nutrition analyst.
 
@@ -172,7 +175,7 @@ class VisualInspectionResult(BaseModel):
     ] = Field(default_factory=list)
     detected_restaurant: str | None = None
     dish_queries: list[str] = Field(default_factory=list, max_length=6)
-    visual_observations: str | None = Field(default=None, max_length=600)
+    visual_observations: str | None = Field(default=None, max_length=1200)
 
 
 VISION_PREPASS_PROMPT = (
@@ -185,8 +188,10 @@ VISION_PREPASS_PROMPT = (
     "vs. large restaurant tacos; thick palm-sized pastry vs. mini), tortilla/bread type and count "
     "(single vs. double mini corn tortillas, flour, pita size), visible toppings AND notable "
     "absences (e.g. 'no cheese', 'no creamy sauce', 'plain meat with cilantro/onion/lime'), "
-    "visible sides/cup sizes, and verbatim Nutrition Facts numbers when a nutrition label is "
-    "shown. Return ONLY valid JSON matching the schema."
+    "visible sides/cup sizes, verbatim Nutrition Facts numbers when a nutrition label is shown, "
+    "and verbatim dish names, ingredient descriptions, and printed calorie counts (e.g. "
+    "'Calories 125') when cafe menu signs or placards are shown. "
+    "Return ONLY valid JSON matching the schema."
 )
 
 
@@ -463,7 +468,8 @@ class OllamaDishAnalyzer:
         valid_paths = [p for p in image_paths if p.is_file()]
         if not valid_paths:
             return None
-        img_max_dim = 1024 if len(valid_paths) > 4 else 1280
+        img_max_dim = 896 if len(valid_paths) >= 4 else 1280
+        ctx_size = 16384 if len(valid_paths) >= 3 else 8192
         payload: dict[str, Any] = {
             "model": self.vision_model,
             "stream": False,
@@ -471,7 +477,8 @@ class OllamaDishAnalyzer:
             "format": VisualInspectionResult.model_json_schema(),
             "options": {
                 "temperature": 0.1,
-                "num_predict": 800,
+                "num_predict": 1200,
+                "num_ctx": ctx_size,
             },
             "messages": [
                 {
@@ -488,8 +495,22 @@ class OllamaDishAnalyzer:
             resp = http.post(f"{self.base_url}/api/chat", json=payload)
             resp.raise_for_status()
             raw_json = _strip_json_fences(str(resp.json()["message"]["content"]))
-            return VisualInspectionResult.model_validate(json.loads(raw_json))
-        except Exception:
+            data = json.loads(raw_json)
+            if isinstance(data, dict):
+                obs = data.get("visual_observations")
+                if isinstance(obs, str) and len(obs) > 1200:
+                    data["visual_observations"] = obs[:1200]
+                dq = data.get("dish_queries")
+                if isinstance(dq, list) and len(dq) > 6:
+                    data["dish_queries"] = dq[:6]
+            return VisualInspectionResult.model_validate(data)
+        except Exception as exc:
+            logger.warning(
+                "Visual pre-pass (%s, %d image(s)) failed: %s",
+                self.vision_model,
+                len(valid_paths),
+                exc,
+            )
             return None
         finally:
             if owns:
@@ -521,14 +542,25 @@ class OllamaDishAnalyzer:
         )
         user_msg: dict[str, Any] = {"role": "user", "content": user_content}
         if valid_images:
-            img_max_dim = 1024 if len(valid_images) > 4 else 1280
+            img_max_dim = 896 if len(valid_images) >= 4 else 1280
             user_msg["images"] = [
                 encode_image_base64(p, max_dim=img_max_dim) for p in valid_images
             ]
 
+        ctx_size = 12288 if len(valid_images) >= 3 else 8192
         attempts = (
-            {"temperature": 0.1, "repeat_penalty": 1.15, "num_predict": 3072},
-            {"temperature": 0.0, "repeat_penalty": 1.15, "num_predict": 4096},
+            {
+                "temperature": 0.1,
+                "repeat_penalty": 1.15,
+                "num_predict": 3072,
+                "num_ctx": ctx_size,
+            },
+            {
+                "temperature": 0.0,
+                "repeat_penalty": 1.15,
+                "num_predict": 4096,
+                "num_ctx": ctx_size,
+            },
         )
 
         http, owns = self._http()

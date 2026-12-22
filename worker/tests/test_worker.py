@@ -2056,6 +2056,70 @@ def test_process_single_entry_merges_visual_queries_for_short_note_with_order_sc
     assert "Jimmy John's #9 Italian Night Club Unwich" in branded_queries
 
 
+def test_ollama_pipeline_sets_num_ctx_and_truncates_long_visual_observations(
+    tmp_path: Path,
+) -> None:
+    from PIL import Image
+
+    imgs = []
+    for i in range(4):
+        p = tmp_path / f"img_{i}.jpg"
+        Image.new("RGB", (16, 16), color=(120, 120, 120)).save(p, format="JPEG")
+        imgs.append(p)
+
+    seen_options: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_options.append(body["options"])
+        if len(seen_options) == 1:
+            payload = {
+                "photo_types": ["plated_food", "other"],
+                "detected_restaurant": "Salt + Sesame",
+                "dish_queries": [f"dish {i}" for i in range(8)],
+                "visual_observations": "x" * 1500,
+            }
+            return httpx.Response(200, json={"message": {"content": json.dumps(payload)}})
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Korean Fried Chicken Caesar Sandwich",
+                    restaurant="Salt + Sesame",
+                    portion_description="1 sandwich",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.85,
+                    nutrients=_req_nutrients(calories=680, protein_g=38, carbs_g=58, fat_g=32),
+                )
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=None,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(
+            model="gemma3:12b",
+            vision_model="qwen3.5:9b",
+            client=client,
+        )
+        visual = analyzer.extract_visual_context(imgs, keep_alive=0)
+        assert visual is not None
+        assert visual.visual_observations is not None
+        assert len(visual.visual_observations) == 1200
+        assert len(visual.dish_queries) == 6
+        assert seen_options[0]["num_ctx"] == 16384
+        assert seen_options[0]["num_predict"] == 1200
+
+        analyzer.analyze_meal(description="lunch", image_paths=None)
+        assert seen_options[1]["num_ctx"] == 8192
+
+        analyzer.analyze_meal(description="lunch", image_paths=imgs)
+        assert seen_options[2]["num_ctx"] == 12288
+
+
 def test_ollama_pipeline_resizes_eight_photos_to_1024px(tmp_path: Path) -> None:
     import base64
     import io
