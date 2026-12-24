@@ -2618,3 +2618,185 @@ def test_process_single_entry_drops_brandless_off_on_non_packaged_photo_meal(
         download_blob_fn=lambda _r, local: local.write_bytes(b"fake-jpg"),
     )
     assert [s["ref"] for s in audit_packaged["groundedSources"]] == ["183829000045"]
+
+
+def test_clean_usda_query_preserves_dish_container_nouns() -> None:
+    from dishsense_worker.nutrition_grounding import _clean_usda_query
+
+    assert _clean_usda_query("16oz coke") == "coke"
+    assert _clean_usda_query("20 fl oz water") == "water"
+    assert _clean_usda_query("1 bowl soup") == "soup"
+    assert _clean_usda_query("half side super greens") == "super greens"
+    assert _clean_usda_query("Chipotle bowl") == "Chipotle bowl"
+    assert _clean_usda_query("Panda Express orange chicken") == "Panda Express orange chicken"
+
+
+def test_usda_local_exact_match_stops_corn_dip_and_offal_pollution(tmp_path: Path) -> None:
+    import sqlite3
+
+    from dishsense_worker.usda_local import search_local_usda
+
+    db_path = tmp_path / "usda_exact.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE foods (
+                fdc_id INTEGER PRIMARY KEY,
+                source TEXT NOT NULL,
+                description TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT '',
+                calories REAL NOT NULL DEFAULT 0,
+                protein_g REAL NOT NULL DEFAULT 0,
+                carbs_g REAL NOT NULL DEFAULT 0,
+                fat_g REAL NOT NULL DEFAULT 0,
+                fiber_g REAL NOT NULL DEFAULT 0,
+                sugar_g REAL NOT NULL DEFAULT 0,
+                satfat_g REAL NOT NULL DEFAULT 0,
+                sodium_mg REAL NOT NULL DEFAULT 0,
+                cholesterol_mg REAL NOT NULL DEFAULT 0
+            );
+            CREATE TABLE portions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fdc_id INTEGER NOT NULL,
+                description TEXT NOT NULL,
+                grams REAL NOT NULL
+            );
+            CREATE VIRTUAL TABLE foods_fts USING fts5(
+                description,
+                content='foods',
+                content_rowid='fdc_id'
+            );
+            """
+        )
+        conn.executemany(
+            "INSERT INTO foods VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (101, "fndds", "Chipotle dip, regular", "Dips", 310, 2, 6, 30, 0, 1, 5, 520, 20),
+                (201, "fndds", "Beef, corned", "Meat", 250, 18, 0, 19, 0, 0, 6, 1100, 90),
+                (202, "fndds", "Corn dog", "Fast food", 260, 7, 25, 14, 1, 4, 4, 580, 30),
+                (
+                    203,
+                    "fndds",
+                    "Corn, cooked",
+                    "Vegetables",
+                    96,
+                    3.4,
+                    21,
+                    1.5,
+                    2.4,
+                    4.5,
+                    0.2,
+                    15,
+                    0,
+                ),
+                (301, "fndds", "Chicken feet", "Poultry", 215, 19, 0, 15, 0, 0, 4, 67, 84),
+                (302, "fndds", "Chicken skin", "Poultry", 454, 17, 0, 41, 0, 0, 11, 65, 130),
+                (
+                    303,
+                    "fndds",
+                    "Chicken breast, grilled",
+                    "Poultry",
+                    165,
+                    31,
+                    0,
+                    3.6,
+                    0,
+                    0,
+                    1.0,
+                    74,
+                    85,
+                ),
+            ],
+        )
+        conn.execute("INSERT INTO foods_fts(foods_fts) VALUES('rebuild')")
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert search_local_usda("chipotle bowl", db_path, limit=2) == []
+
+    corn_hits = search_local_usda("corn", db_path, limit=3)
+    assert corn_hits[0].name == "Corn, cooked"
+    assert all(h.name != "Beef, corned" for h in corn_hits)
+
+    chicken_hits = search_local_usda("double chicken", db_path, limit=3)
+    assert chicken_hits[0].name == "Chicken breast, grilled"
+
+
+def test_ollama_pipeline_tightens_estimate_calories_and_preserves_grounded_label() -> None:
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+
+    quest_cand = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="888849004614",
+        name="Blueberry Muffin Protein Bar",
+        serving_description="1 bar",
+        nutrients_per_serving=NutrientValues(
+            calories=170.0,
+            protein_g=20.0,
+            carbs_g=23.0,
+            fiber_g=13.0,
+            sugar_g=2.0,
+            net_carbs_g=10.0,
+            fat_g=6.0,
+            saturated_fat_g=2.0,
+            cholesterol_mg=5.0,
+            sodium_mg=220.0,
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Chipotle Bowl",
+                    restaurant="Chipotle Mexican Grill",
+                    portion_description="1 bowl with double chicken",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.75,
+                    nutrients=_req_nutrients(
+                        calories=820.0,
+                        protein_g=64.0,
+                        carbs_g=93.0,
+                        fiber_g=17.0,
+                        fat_g=41.0,
+                        sodium_mg=1800.0,
+                    ),
+                ),
+                AnalyzedFoodItem(
+                    name="Blueberry Muffin Protein Bar",
+                    restaurant=None,
+                    portion_description="1 bar",
+                    source="openfoodfacts",
+                    source_ref="888849004614",
+                    serving_multiplier=1.0,
+                    grams_per_unit=None,
+                    confidence=1.0,
+                    nutrients=_req_nutrients(
+                        calories=170.0,
+                        protein_g=20.0,
+                        carbs_g=23.0,
+                        fiber_g=13.0,
+                        fat_g=6.0,
+                        sodium_mg=220.0,
+                    ),
+                ),
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=None,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(
+            description="chipotle bowl and protein bar",
+            grounded_candidates=[quest_cand],
+        )
+
+    assert res.items[0].nutrients.calories == 963.0
+    assert res.items[1].nutrients.calories == 170.0

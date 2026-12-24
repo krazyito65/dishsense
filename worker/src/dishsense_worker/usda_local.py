@@ -9,7 +9,30 @@ from pathlib import Path
 from .nutrition_grounding import GroundedFoodCandidate, NutrientValues, _clean_usda_query
 
 _STOP_WORDS = frozenset(
-    {"and", "the", "for", "with", "from", "have", "had", "ate", "some", "half", "side"}
+    {
+        "and",
+        "the",
+        "for",
+        "with",
+        "from",
+        "have",
+        "had",
+        "ate",
+        "some",
+        "half",
+        "side",
+        "double",
+        "triple",
+        "extra",
+        "single",
+        "one",
+        "two",
+        "three",
+        "regular",
+        "large",
+        "medium",
+        "small",
+    }
 )
 _COMPONENT_KEYWORDS = (
     "filling",
@@ -21,6 +44,19 @@ _COMPONENT_KEYWORDS = (
     "dressing",
     "sauce",
     "gravy",
+    "feet",
+    "tail",
+    "back",
+    "skin",
+    "gizzard",
+    "giblet",
+    "neck",
+    "liver",
+    "heart",
+)
+_COMMON_PREP_RE = re.compile(
+    r"\b(?:cooked|grilled|roasted|baked|boiled|breast|fillet|nfs)\b",
+    re.IGNORECASE,
 )
 _REGULAR_PORTION_RE = re.compile(
     r"\b(?:small/regular|regular|medium|standard|1\s+serving|1\s+sandwich|1\s+taco|"
@@ -131,11 +167,14 @@ def search_local_usda(
     try:
         rows: list[tuple[object, ...]] = []
         search_tokens = list(tokens)
-        fetch_limit = max(limit * 3, 10)
+        fetch_limit = max(limit * 10, 25)
         while search_tokens:
-            fts_expr = " ".join(f'"{tok}"*' for tok in search_tokens)
+            exact_expr = " ".join(f'"{tok}"' for tok in search_tokens)
+            prefix_expr = " ".join(f'"{tok}"*' for tok in search_tokens)
             try:
-                rows = conn.execute(sql, (fts_expr, fetch_limit)).fetchall()
+                rows = conn.execute(sql, (exact_expr, fetch_limit)).fetchall()
+                if not rows:
+                    rows = conn.execute(sql, (prefix_expr, fetch_limit)).fetchall()
             except sqlite3.Error:
                 return []
             if rows or len(search_tokens) <= 2:
@@ -143,6 +182,7 @@ def search_local_usda(
             search_tokens.pop()
 
         query_token_set = set(tokens)
+        is_single_token = len(tokens) == 1
 
         def _adjusted_score(row: tuple[object, ...]) -> float:
             score = float(str(row[13]))
@@ -151,6 +191,12 @@ def search_local_usda(
                 if kw not in query_token_set and re.search(rf"\b{kw}\b", desc_lower):
                     score += 2.0
                     break
+            if is_single_token:
+                primary = tokens[0]
+                if desc_lower == primary or desc_lower.startswith(f"{primary},"):
+                    score -= 2.0
+                if _COMMON_PREP_RE.search(desc_lower):
+                    score -= 0.8
             return score
 
         rows.sort(key=_adjusted_score)

@@ -673,13 +673,28 @@ class OllamaDishAnalyzer:
                     n.calories = float(round(macro_kcal))
                 elif not alcoholic and macro_kcal >= 20.0:
                     net_macro_kcal = 4.0 * n.protein_g + 4.0 * n.net_carbs_g + 9.0 * n.fat_g
-                    min_expected = min(macro_kcal, net_macro_kcal)
-                    max_expected = macro_kcal
-                    if (
-                        n.calories > max_expected * 1.18 + 35.0
-                        or n.calories < min_expected * 0.82 - 35.0
-                    ):
-                        n.calories = float(round(macro_kcal))
+                    fiber_adj_kcal = (
+                        4.0 * n.protein_g
+                        + 4.0 * n.net_carbs_g
+                        + 2.0 * n.fiber_g
+                        + 9.0 * n.fat_g
+                    )
+                    if item.source == "ollama_estimate":
+                        if (
+                            n.calories > macro_kcal * 1.10 + 20.0
+                            or n.calories < net_macro_kcal * 0.92 - 15.0
+                        ):
+                            n.calories = float(
+                                round(fiber_adj_kcal if n.fiber_g >= 5.0 else macro_kcal)
+                            )
+                    else:
+                        min_expected = min(macro_kcal, net_macro_kcal)
+                        max_expected = macro_kcal
+                        if (
+                            n.calories > max_expected * 1.18 + 35.0
+                            or n.calories < min_expected * 0.82 - 35.0
+                        ):
+                            n.calories = float(round(macro_kcal))
                 # Guard against 10x sodium hallucinations (e.g. 780 mg emitted as 7800 mg).
                 if (
                     n.sodium_mg > 4000.0

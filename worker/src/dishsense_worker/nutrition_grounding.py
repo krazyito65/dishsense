@@ -473,8 +473,13 @@ def search_openfoodfacts(
 
 
 _QTY_UNIT_RE = re.compile(
-    r"\b(?:\d+(?:\.\d+)?|\d+/\d+|half|quarter|single|double|large|medium|small|mini|tall|grande|venti)?"
-    r"\s*(?:fl\.?\s*oz|oz|ounces?|cups?|tbsp|tsp|tablespoons?|teaspoons?|grams?|g|kg|ml|l|liters?|lbs?|pounds?|servings?|cans?|bottles?|glasses?|bowls?|plates?|sides?|pieces?)\b",
+    r"\b(?:\d+(?:\.\d+)?|\d+/\d+|half|quarter|single|double|large|medium|small|mini|tall|grande|venti)"
+    r"\s*(?:fl\.?\s*oz|oz|ounces?|cups?|tbsp|tsp|tablespoons?|teaspoons?|grams?|g|kg|ml|l|liters?|"
+    r"lbs?|pounds?|servings?|cans?|bottles?|glasses?|bowls?|plates?|sides?|pieces?)\b",
+    re.IGNORECASE,
+)
+_STANDALONE_UNIT_RE = re.compile(
+    r"\b(?:fl\.?\s*oz|ounces?|tbsp|tsp|tablespoons?|teaspoons?|grams?|kg|ml|liters?|lbs?|pounds?|servings?)\b",
     re.IGNORECASE,
 )
 _LEADING_NUM_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)?|\d+/\d+)\s+", re.IGNORECASE)
@@ -483,6 +488,7 @@ _LEADING_NUM_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)?|\d+/\d+)\s+", re.IGNORECASE)
 def _clean_usda_query(raw: str) -> str:
     """Strip inline portion/container tokens so USDA matches the food instead of '16oz'."""
     cleaned = _QTY_UNIT_RE.sub(" ", raw)
+    cleaned = _STANDALONE_UNIT_RE.sub(" ", cleaned)
     cleaned = _LEADING_NUM_RE.sub("", cleaned)
     cleaned = re.sub(r"\band\s+with\b|\bwith\b", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.-")
