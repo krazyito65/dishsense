@@ -195,7 +195,7 @@ function MealDetailCard({
           </div>
         </div>
 
-        <div className="text-right text-xs tabular-nums">
+        <div className="text-left text-xs tabular-nums sm:text-right">
           <div className="font-bold text-stone-900 dark:text-stone-50 print:text-stone-900">
             {Math.round(entry.totals.calories).toLocaleString()} calories
           </div>

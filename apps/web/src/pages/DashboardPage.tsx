@@ -706,21 +706,25 @@ export function DashboardPage({
                             {entry.items.map((item) => (
                               <div
                                 key={item.id}
-                                className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 py-2 text-xs"
+                                className="flex min-w-0 flex-col gap-1.5 py-2.5 text-xs"
                               >
-                                <div className="min-w-0 flex-1 break-words">
+                                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                                   <span className="font-medium text-stone-800 dark:text-stone-100">
                                     {item.name}
                                   </span>
-                                  <span className="ml-1.5 text-[11px] text-stone-400">
-                                    {item.portionDescription}
-                                  </span>
-                                  <span className="ml-1.5 rounded-full bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-500 dark:bg-stone-800 dark:text-stone-400">
+                                  <span className="inline-flex shrink-0 rounded-full bg-stone-100 px-1.5 py-0.5 text-[10px] font-medium text-stone-500 dark:bg-stone-800 dark:text-stone-400">
                                     {friendlySourceLabel(item.source)}
                                   </span>
                                 </div>
-                                <div className="flex flex-wrap gap-x-2.5 gap-y-1 tabular-nums text-[11px] text-stone-600 dark:text-stone-300">
-                                  <span>{Math.round(item.nutrients.calories)} calories</span>
+                                {item.portionDescription && (
+                                  <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+                                    {item.portionDescription}
+                                  </p>
+                                )}
+                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 tabular-nums text-[11px] text-stone-600 dark:text-stone-300">
+                                  <span className="font-medium text-stone-800 dark:text-stone-100">
+                                    {Math.round(item.nutrients.calories)} calories
+                                  </span>
                                   <span className="font-medium text-teal-700 dark:text-teal-300">
                                     {item.nutrients.protein_g}g protein
                                   </span>

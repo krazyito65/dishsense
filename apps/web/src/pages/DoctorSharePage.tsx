@@ -118,7 +118,7 @@ export function DoctorSharePage({
 
         {newUrl && (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50/70 p-4 dark:border-teal-500/30 dark:bg-teal-950/25">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-[200px] flex-1">
               <div className="text-xs font-semibold text-teal-800 dark:text-teal-300">
                 Link ready to share
               </div>
