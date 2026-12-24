@@ -53,13 +53,20 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v4
+      - run: npm ci
+      - run: npm run build:shared
+      - name: Prebuild Android project
+        working-directory: apps/mobile
+        env:
+          EXPO_PUBLIC_APP_NAME: DishSense
+          EXPO_PUBLIC_ANDROID_PACKAGE: ${{ vars.ANDROID_PACKAGE || 'org.dishsense.app' }}
+          EXPO_PUBLIC_ANDROID_VERSION_CODE: ${{ github.run_number }}
+        run: npx expo prebuild --platform android --clean --non-interactive
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
           cache-read-only: false
-      - run: npm ci
-      - run: npm run build:shared
-      - name: Prebuild and build signed Android APK and AAB
+      - name: Build signed Android APK and AAB
         working-directory: apps/mobile
         env:
           EXPO_PUBLIC_APP_NAME: DishSense
@@ -89,7 +96,6 @@ jobs:
           else
             echo "No ANDROID_KEYSTORE_BASE64 secret set; falling back to debug.keystore."
           fi
-          npx expo prebuild --platform android --clean --non-interactive
           cd android
           ./gradlew assembleRelease bundleRelease --no-daemon --build-cache
       - name: Verify AAB release signature
