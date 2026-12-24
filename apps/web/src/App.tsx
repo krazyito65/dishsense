@@ -145,7 +145,7 @@ export function App() {
   if (shareToken) {
     return (
       <div className="flex min-h-screen flex-col bg-[#FAF8F5] text-stone-900 dark:bg-[#141210] dark:text-stone-100">
-        <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6">
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 xl:px-8">
           <SharedDoctorViewPage
             token={shareToken}
             theme={theme}
@@ -576,7 +576,13 @@ export function App() {
           </div>
         </header>
 
-        <main className="mx-auto w-full min-w-0 max-w-5xl flex-1 px-3.5 py-5 pb-24 sm:px-6 lg:py-8 lg:pb-10">
+        <main
+          className={`mx-auto w-full min-w-0 ${
+            activeTab === "today" || activeTab === "analytics"
+              ? "max-w-[1680px]"
+              : "max-w-5xl"
+          } flex-1 px-3.5 py-5 pb-24 sm:px-6 lg:py-8 lg:pb-10 xl:px-8`}
+        >
           {activeTab === "today" && (
             <DashboardPage
               profile={profile}

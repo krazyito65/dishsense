@@ -235,7 +235,11 @@ export function DashboardPage({
       ? "sm:grid-cols-2"
       : profile.pinnedMetrics.length === 3
         ? "sm:grid-cols-3"
-        : "grid-cols-2 lg:grid-cols-4";
+        : profile.pinnedMetrics.length === 4
+          ? "grid-cols-2 lg:grid-cols-4"
+          : profile.pinnedMetrics.length === 5
+            ? "grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5"
+            : "grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6";
 
   return (
     <div className="space-y-6">
@@ -491,7 +495,7 @@ export function DashboardPage({
           </span>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid items-start gap-4 md:grid-cols-2 2xl:grid-cols-4">
           {MEAL_GROUPS.map((group) => {
             const slotEntries = dayEntries.filter((e) => e.mealSlot === group.id);
             const completedInSlot = slotEntries.filter((e) => e.status === "completed");
