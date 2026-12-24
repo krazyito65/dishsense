@@ -15,7 +15,12 @@ import httpx
 from PIL import Image
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from .nutrition_grounding import GroundedFoodCandidate, NutrientValues, is_likely_alcoholic
+from .nutrition_grounding import (
+    GroundedFoodCandidate,
+    NutrientValues,
+    is_likely_alcoholic,
+    normalize_upc,
+)
 
 logger = logging.getLogger("dishsense_worker")
 
@@ -52,11 +57,14 @@ CRITICAL RULES:
      "in olive oil"). Never copy a 0-calorie Diet/Zero entry for a regular soda.
    - When using a reference, copy its exact `ref=...` value into `source_ref`. NEVER invent URLs.
    - When using a grounded `source_ref` (`custom`, `openfoodfacts`, or `usda`), ALWAYS set
-     `serving_multiplier` to the exact count of servings eaten (e.g. `1.0`, `2.0`, `3.0`, `0.5`)
-     and optionally set `grams_per_unit` ONLY if one unit's weight differs from the reference's
-     listed serving weight (e.g. `80` g for one small street taco vs `105` g regular taco; `null`
-     otherwise). Python deterministically scales all 10 nutrients from the reference so you never
-     drop digits or swap columns.
+     `serving_multiplier` to the exact count of REFERENCE servings eaten (e.g. `1.0`, `2.0`, `3.0`,
+     `0.5`, `2.5`) and optionally set `grams_per_unit` ONLY if one unit's weight differs from the
+     reference's listed serving weight (e.g. `80` g for one small street taco vs `105` g regular
+     taco; `null` otherwise). When a reference serving is a fraction or multiple of a whole item
+     (e.g., `per 0.2 pizza` or `per 2 slices`), express `serving_multiplier` in reference servings
+     (`1.0` for `0.2 pizza`, `2.5` for `half pizza`, `5.0` for `1 whole pizza`, `1.0` for
+     `2 slices`) — NEVER copy `0.2` or `0.5` verbatim. Python deterministically scales all 10
+     nutrients from the reference so you never drop digits or swap columns.
    - If no reference matches, set source="ollama_estimate", source_ref=null,
      serving_multiplier=null, and grams_per_unit=null.
 3. LABEL CONFLICTS -> CLARIFYING QUESTION:
@@ -117,11 +125,13 @@ CRITICAL RULES:
        ALWAYS log the quantity the user states they ate.
      - Plated food or drinks: treat the photo as ground truth for portion size and visible
        ingredients — cross-check against the text/receipt for tortilla type and count (single vs.
-       double, corn vs. flour), cup size, visible sides/sauces, and portion sizes. Small street
-       tacos on double mini corn tortillas with meat, onion, and cilantro and NO cheese are
-       ~200-240 kcal each (NOT 300+ kcal cheesy regular tacos); thick bakery pastries are
-       ~260-290 kcal each. Scale or adjust USDA references to match what is visibly on the plate,
-       and never omit visible tortillas, buns, or sides.
+       double, corn vs. flour), cup size, visible sides/sauces, and portion sizes. ALWAYS trust
+       explicit ingredient counts stated in the user's text (e.g., `2 slices Muenster cheese`,
+       `3 slices ham`) even when stacked layers inside a sandwich, burger, wrap, or bowl are
+       partially hidden in the photo. Small street tacos on double mini corn tortillas with meat,
+       onion, and cilantro and NO cheese are ~200-240 kcal each (NOT 300+ kcal cheesy regular
+       tacos); thick bakery pastries are ~260-290 kcal each. Scale or adjust USDA references to
+       match what is visibly on the plate, and never omit visible tortillas, buns, or sides.
    Return ONLY valid JSON matching the schema."""
 
 
@@ -195,6 +205,8 @@ VISION_PREPASS_PROMPT = (
     "visual ground truth in visual_observations: exact item counts, relative portion size "
     "(e.g. small street tacos vs. large restaurant tacos; thick palm-sized pastry vs. mini), "
     "tortilla/bread type and count (single vs. double mini corn tortillas, flour, pita size), "
+    "stacked/layered ingredients inside sandwiches or burgers (e.g. cheese slices both above and "
+    "below meat), "
     "visible toppings AND notable absences (e.g. 'no cheese', 'no creamy sauce', 'plain meat "
     "with cilantro/onion/lime'), visible sides/cup sizes, verbatim Nutrition Facts numbers when "
     "a nutrition label is shown, and verbatim dish titles, ingredient lists, and printed calorie "
@@ -236,12 +248,141 @@ _UNIT_AFTER_QTY_RE = re.compile(
     re.IGNORECASE,
 )
 
+_IGNORED_MEASURE_UNITS = frozenset(
+    {
+        "g",
+        "gm",
+        "gram",
+        "mg",
+        "kg",
+        "ml",
+        "l",
+        "oz",
+        "fl",
+        "lb",
+        "kcal",
+        "cal",
+    }
+)
 
-def _infer_multiplier_from_portion(portion: str) -> float:
-    """Infer serving count from portion text without misreading weights/volumes like '499.8 g'."""
-    text = portion.strip().lower()
+_SIZE_PREFIX = r"(?:(?:whole|full|entire|small|medium|large|regular|mini)\s+)?"
+_WORD_FRACTION_HALF_RE = re.compile(
+    rf"^\s*(?:a\s+)?half(?:\s+(?:of\s+)?(?:a|the|an))?\s+{_SIZE_PREFIX}([a-z]+)",
+    re.IGNORECASE,
+)
+_WORD_FRACTION_QUARTER_RE = re.compile(
+    rf"^\s*(?:a\s+)?(?:one\s+)?quarter(?:\s+(?:of\s+)?(?:a|the|an))?\s+{_SIZE_PREFIX}([a-z]+)",
+    re.IGNORECASE,
+)
+_WORD_FRACTION_THIRD_RE = re.compile(
+    rf"^\s*(?:a\s+)?(?:one\s+)?third(?:\s+(?:of\s+)?(?:a|the|an))?\s+{_SIZE_PREFIX}([a-z]+)",
+    re.IGNORECASE,
+)
+_WORD_WHOLE_RE = re.compile(
+    r"^\s*(?:1\s+|a\s+)?whole(?:\s+(?:of\s+)?(?:a|the|an))?\s+([a-z]+)",
+    re.IGNORECASE,
+)
+_MIXED_FRACTION_UNIT_RE = re.compile(
+    rf"^\s*(\d+)\s+(\d+)\s*/\s*(\d+)\s*(?:x\b\s*)?{_SIZE_PREFIX}([a-z]+)",
+    re.IGNORECASE,
+)
+_SIMPLE_FRACTION_UNIT_RE = re.compile(
+    rf"^\s*(\d+)\s*/\s*(\d+)\s*(?:x\b\s*)?{_SIZE_PREFIX}([a-z]+)",
+    re.IGNORECASE,
+)
+_DECIMAL_UNIT_RE = re.compile(
+    rf"^\s*(\d+(?:\.\d+)?)\s*(?:x\b\s*)?{_SIZE_PREFIX}([a-z]+)",
+    re.IGNORECASE,
+)
+_ONE_UNIT_RE = re.compile(
+    rf"^\s*(?:one|a|an)\s+{_SIZE_PREFIX}([a-z]+)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_portion_unit(unit: str) -> str:
+    cleaned = re.sub(r"[^a-z]", "", unit.lower())
+    if len(cleaned) > 4 and cleaned.endswith("ies"):
+        return cleaned[:-3] + "y"
+    if len(cleaned) > 4 and cleaned.endswith(("ches", "shes", "xes", "zes")):
+        return cleaned[:-2]
+    if len(cleaned) > 3 and cleaned.endswith("s") and not cleaned.endswith("ss"):
+        return cleaned[:-1]
+    return cleaned
+
+
+def _extract_leading_quantity_unit(text: str) -> tuple[float, str] | None:
+    """Extract leading `(quantity, singular_unit)` while ignoring weight/volume units."""
+    norm = " ".join(text.strip().lower().split())
+    if not norm:
+        return None
+
+    def _valid(qty: float, raw_unit: str) -> tuple[float, str] | None:
+        if qty <= 0 or _UNIT_AFTER_QTY_RE.match(raw_unit):
+            return None
+        unit = _normalize_portion_unit(raw_unit)
+        if not unit or unit in _IGNORED_MEASURE_UNITS:
+            return None
+        return (qty, unit)
+
+    for pattern, val in (
+        (_WORD_FRACTION_HALF_RE, 0.5),
+        (_WORD_FRACTION_QUARTER_RE, 0.25),
+        (_WORD_FRACTION_THIRD_RE, round(1.0 / 3.0, 4)),
+        (_WORD_WHOLE_RE, 1.0),
+    ):
+        m = pattern.match(norm)
+        if m:
+            return _valid(val, m.group(1))
+
+    m_mix = _MIXED_FRACTION_UNIT_RE.match(norm)
+    if m_mix:
+        denom = float(m_mix.group(3))
+        if denom > 0:
+            qty = float(m_mix.group(1)) + (float(m_mix.group(2)) / denom)
+            return _valid(qty, m_mix.group(4))
+        return None
+
+    m_frac = _SIMPLE_FRACTION_UNIT_RE.match(norm)
+    if m_frac:
+        denom = float(m_frac.group(2))
+        if denom > 0:
+            qty = float(m_frac.group(1)) / denom
+            return _valid(qty, m_frac.group(3))
+        return None
+
+    m_dec = _DECIMAL_UNIT_RE.match(norm)
+    if m_dec:
+        return _valid(float(m_dec.group(1)), m_dec.group(2))
+
+    m_one = _ONE_UNIT_RE.match(norm)
+    if m_one:
+        return _valid(1.0, m_one.group(1))
+
+    return None
+
+
+def _infer_multiplier_from_portion(
+    portion: str,
+    reference_serving: str | None = None,
+) -> float:
+    """Infer serving count from portion text, scaling relative to `reference_serving` if given."""
+    text = " ".join(portion.strip().lower().split())
     if not text:
         return 1.0
+    if reference_serving is not None:
+        ref_norm = " ".join(reference_serving.strip().lower().split())
+        if ref_norm and text == ref_norm:
+            return 1.0
+        cand_qu = _extract_leading_quantity_unit(reference_serving)
+        portion_qu = _extract_leading_quantity_unit(portion)
+        if (
+            cand_qu is not None
+            and portion_qu is not None
+            and portion_qu[1] == cand_qu[1]
+            and cand_qu[0] > 0
+        ):
+            return min(50.0, max(0.1, round(portion_qu[0] / cand_qu[0], 4)))
     if re.search(r"\b(?:half|1/2)\b", text):
         return 0.5
     m_x = re.match(r"^\s*(\d+(?:\.\d+)?)\s*x\b", text)
@@ -254,6 +395,63 @@ def _infer_multiplier_from_portion(portion: str) -> float:
             return 1.0
         return min(20.0, max(0.25, float(m_num.group(1))))
     return 1.0
+
+
+def _resolve_grounded_serving_multiplier(
+    item: AnalyzedFoodItem,
+    cand: GroundedFoodCandidate,
+    *,
+    barcode_servings: float | None = None,
+    has_user_text: bool = True,
+) -> float:
+    """Resolve serving multiplier against fractional/multi-unit references & barcode servings."""
+    cand_qu = _extract_leading_quantity_unit(cand.serving_description)
+    portion_qu = _extract_leading_quantity_unit(item.portion_description)
+    has_bc_override = (
+        barcode_servings is not None
+        and barcode_servings > 0
+        and not has_user_text
+    )
+
+    if (
+        cand_qu is not None
+        and portion_qu is not None
+        and portion_qu[1] == cand_qu[1]
+        and cand_qu[0] > 0
+        and abs(cand_qu[0] - 1.0) > 1e-6
+    ):
+        unit_ratio = min(50.0, max(0.1, round(portion_qu[0] / cand_qu[0], 4)))
+        if item.serving_multiplier is None:
+            if has_bc_override and abs(unit_ratio - 1.0) <= 0.05:
+                assert barcode_servings is not None
+                return min(50.0, max(0.1, round(barcode_servings, 4)))
+            return unit_ratio
+        if (
+            abs(item.serving_multiplier - portion_qu[0]) <= max(0.05, 0.05 * portion_qu[0])
+            and abs(item.serving_multiplier - unit_ratio) > 0.05
+        ):
+            if has_bc_override and abs(unit_ratio - 1.0) <= 0.05:
+                assert barcode_servings is not None
+                return min(50.0, max(0.1, round(barcode_servings, 4)))
+            return unit_ratio
+
+    inferred = _infer_multiplier_from_portion(
+        item.portion_description,
+        reference_serving=cand.serving_description,
+    )
+    if (
+        has_bc_override
+        and barcode_servings is not None
+        and abs(barcode_servings - 1.0) > 0.01
+        and (item.serving_multiplier is None or abs(item.serving_multiplier - 1.0) <= 0.05)
+        and abs(inferred - 1.0) <= 0.05
+    ):
+        return min(50.0, max(0.1, round(barcode_servings, 4)))
+
+    if item.serving_multiplier is not None:
+        return float(item.serving_multiplier)
+
+    return inferred
 
 
 def _scale_candidate_nutrients(
@@ -346,6 +544,7 @@ def build_user_prompt(
     audio_transcript: str | None = None,
     clarification_answers: list[dict[str, str]] | None = None,
     grounded_candidates: list[GroundedFoodCandidate] | None = None,
+    scanned_barcodes: list[dict[str, Any]] | None = None,
     is_receipt: bool = False,
     visual_observations: str | None = None,
     photo_count: int = 0,
@@ -369,6 +568,27 @@ def build_user_prompt(
             f"Attached photos: {photo_count} image(s) provided. Inspect them per Rule 8 "
             "(verify tortillas/buns/sides, cup sizes, portion sizes, labels, or receipt items)."
         )
+    if scanned_barcodes:
+        bc_lines: list[str] = []
+        for bc in scanned_barcodes:
+            if not isinstance(bc, dict):
+                continue
+            code = str(bc.get("code") or "").strip()
+            if not code:
+                continue
+            raw_serv = bc.get("servings", 1.0)
+            servings = (
+                float(raw_serv)
+                if isinstance(raw_serv, int | float) and raw_serv > 0
+                else 1.0
+            )
+            bc_lines.append(f"- Barcode {code}: {servings:g} serving(s)")
+        if bc_lines:
+            sections.append(
+                "Scanned barcodes (use the listed serving count unless the user's text/voice "
+                "explicitly specifies a different portion like 'half pizza'):\n"
+                + "\n".join(bc_lines)
+            )
     if visual_observations and visual_observations.strip():
         sections.append(f"Visual photo observations:\n{visual_observations.strip()}")
     if clarification_answers:
@@ -535,6 +755,7 @@ class OllamaDishAnalyzer:
         image_paths: list[Path] | None = None,
         clarification_answers: list[dict[str, str]] | None = None,
         grounded_candidates: list[GroundedFoodCandidate] | None = None,
+        scanned_barcodes: list[dict[str, Any]] | None = None,
         is_receipt: bool = False,
         visual_observations: str | None = None,
         keep_alive: int | str = 0,
@@ -546,6 +767,7 @@ class OllamaDishAnalyzer:
             audio_transcript=audio_transcript,
             clarification_answers=clarification_answers,
             grounded_candidates=grounded_candidates,
+            scanned_barcodes=scanned_barcodes,
             is_receipt=is_receipt,
             visual_observations=visual_observations,
             photo_count=len(valid_images),
@@ -631,6 +853,29 @@ class OllamaDishAnalyzer:
                 elif cand.source in {"usda", "usda_local"}:
                     valid_refs[cand.source_ref] = "usda"
 
+            barcode_servings_map: dict[str, float] = {}
+            for bc in scanned_barcodes or []:
+                if not isinstance(bc, dict):
+                    continue
+                code = str(bc.get("code") or "").strip()
+                if not code:
+                    continue
+                raw_serv = bc.get("servings", 1.0)
+                serv = (
+                    float(raw_serv)
+                    if isinstance(raw_serv, int | float) and raw_serv > 0
+                    else 1.0
+                )
+                norm_code = normalize_upc(code)
+                barcode_servings_map[code] = barcode_servings_map.get(code, 0.0) + serv
+                if norm_code and norm_code != code:
+                    barcode_servings_map[norm_code] = (
+                        barcode_servings_map.get(norm_code, 0.0) + serv
+                    )
+            has_user_text = bool(
+                description.strip() or (audio_transcript and audio_transcript.strip())
+            )
+
             # Strip phantom items like "extracted_water_ml" produced on water-only logs.
             cleaned_items: list[AnalyzedFoodItem] = []
             for item in parsed.items:
@@ -643,10 +888,21 @@ class OllamaDishAnalyzer:
                     item.source = valid_refs[item.source_ref]
                     cand_match = candidate_by_ref.get(item.source_ref)
                     if cand_match is not None:
-                        mult = (
-                            item.serving_multiplier
-                            if item.serving_multiplier is not None
-                            else _infer_multiplier_from_portion(item.portion_description)
+                        bc_servings: float | None = None
+                        for candidate_key in (
+                            cand_match.source_ref,
+                            normalize_upc(cand_match.source_ref),
+                            cand_match.upc,
+                            normalize_upc(cand_match.upc),
+                        ):
+                            if candidate_key and candidate_key in barcode_servings_map:
+                                bc_servings = barcode_servings_map[candidate_key]
+                                break
+                        mult = _resolve_grounded_serving_multiplier(
+                            item,
+                            cand_match,
+                            barcode_servings=bc_servings,
+                            has_user_text=has_user_text,
                         )
                         item.nutrients = _scale_candidate_nutrients(
                             cand_match,

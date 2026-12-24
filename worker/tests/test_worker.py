@@ -2800,3 +2800,277 @@ def test_ollama_pipeline_tightens_estimate_calories_and_preserves_grounded_label
 
     assert res.items[0].nutrients.calories == 963.0
     assert res.items[1].nutrients.calories == 170.0
+
+
+def test_infer_and_resolve_fractional_and_multi_unit_serving_multipliers() -> None:
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+    from dishsense_worker.ollama_pipeline import (
+        _infer_multiplier_from_portion,
+        _resolve_grounded_serving_multiplier,
+    )
+
+    digiorno_ref = "0.2 pizza plus hot honey packet (130 g)"
+    digiorno = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="071921293949",
+        upc="71921293949",
+        name="Pepperoni Cheese Stuffed Crust With Mikes Hot Honey",
+        brand="DiGiorno",
+        serving_description=digiorno_ref,
+        serving_grams=130.0,
+        nutrients_per_serving=NutrientValues(
+            calories=330.0,
+            protein_g=15.0,
+            carbs_g=32.0,
+            fat_g=16.0,
+            sodium_mg=750.0,
+            fiber_g=1.0,
+            sugar_g=5.0,
+            net_carbs_g=31.0,
+            saturated_fat_g=8.0,
+            cholesterol_mg=40.0,
+        ),
+    )
+
+    def _item(portion: str, mult: float | None) -> AnalyzedFoodItem:
+        return AnalyzedFoodItem(
+            name="Pizza",
+            restaurant="DiGiorno",
+            portion_description=portion,
+            source="openfoodfacts",
+            source_ref="071921293949",
+            serving_multiplier=mult,
+            confidence=1.0,
+            nutrients=_req_nutrients(calories=330.0),
+        )
+
+    assert _infer_multiplier_from_portion(digiorno_ref, digiorno_ref) == 1.0
+    assert _infer_multiplier_from_portion("half pizza", digiorno_ref) == 2.5
+    assert _infer_multiplier_from_portion("0.5 pizza", digiorno_ref) == 2.5
+    assert _infer_multiplier_from_portion("1/2 pizza", digiorno_ref) == 2.5
+    assert _infer_multiplier_from_portion("1 whole pizza", "1/5 pizza (130 g)") == 5.0
+    assert _infer_multiplier_from_portion("2 slices", "2 slices (56 g)") == 1.0
+    assert _infer_multiplier_from_portion("3 slices", "2 slices (56 g)") == 1.5
+    assert _infer_multiplier_from_portion("1 cup", "0.5 cup (113 g)") == 2.0
+    assert _infer_multiplier_from_portion("499.8 g") == 1.0
+
+    # Even if LLM copies raw unit quantity (0.2, 0.5, 1.0, 3.0), resolve relative to ref serving.
+    assert _resolve_grounded_serving_multiplier(_item(digiorno_ref, None), digiorno) == 1.0
+    assert _resolve_grounded_serving_multiplier(_item(digiorno_ref, 0.2), digiorno) == 1.0
+    assert _resolve_grounded_serving_multiplier(_item("half pizza", None), digiorno) == 2.5
+    assert _resolve_grounded_serving_multiplier(_item("half pizza", 0.5), digiorno) == 2.5
+    assert _resolve_grounded_serving_multiplier(_item("0.5 pizza", 0.5), digiorno) == 2.5
+    assert _resolve_grounded_serving_multiplier(_item("1/2 pizza", None), digiorno) == 2.5
+
+    fifth_ref = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="071921293949",
+        name="Pizza",
+        serving_description="1/5 pizza (130 g)",
+        nutrients_per_serving=NutrientValues(calories=330.0),
+    )
+    assert _resolve_grounded_serving_multiplier(_item("1 whole pizza", 1.0), fifth_ref) == 5.0
+
+    two_slices = GroundedFoodCandidate(
+        source="usda",
+        source_ref="s1",
+        name="Bread",
+        serving_description="2 slices (56 g)",
+        nutrients_per_serving=NutrientValues(calories=140.0),
+    )
+    assert _resolve_grounded_serving_multiplier(_item("2 slices", None), two_slices) == 1.0
+    assert _resolve_grounded_serving_multiplier(_item("3 slices", None), two_slices) == 1.5
+
+    half_cup = GroundedFoodCandidate(
+        source="usda",
+        source_ref="c1",
+        name="Oats",
+        serving_description="0.5 cup (113 g)",
+        nutrients_per_serving=NutrientValues(calories=150.0),
+    )
+    assert _resolve_grounded_serving_multiplier(_item("1 cup", None), half_cup) == 2.0
+
+
+def test_ollama_pipeline_digiorno_fractional_serving_and_half_pizza() -> None:
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+
+    digiorno = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="071921293949",
+        upc="71921293949",
+        name="Pepperoni Cheese Stuffed Crust With Mikes Hot Honey",
+        brand="DiGiorno",
+        serving_description="0.2 pizza plus hot honey packet (130 g)",
+        serving_grams=130.0,
+        nutrients_per_serving=NutrientValues(
+            calories=330.0,
+            protein_g=15.0,
+            carbs_g=32.0,
+            fat_g=16.0,
+            sodium_mg=750.0,
+            fiber_g=1.0,
+            sugar_g=5.0,
+            net_carbs_g=31.0,
+            saturated_fat_g=8.0,
+            cholesterol_mg=40.0,
+        ),
+    )
+
+    single_payload = MealAnalysisResponse(
+        items=[
+            AnalyzedFoodItem(
+                name="Pepperoni Cheese Stuffed Crust With Mikes Hot Honey",
+                restaurant="DiGiorno",
+                portion_description="0.2 pizza plus hot honey packet (130 g)",
+                source="openfoodfacts",
+                source_ref="071921293949",
+                serving_multiplier=None,
+                grams_per_unit=None,
+                confidence=1.0,
+                nutrients=_req_nutrients(
+                    calories=330.0,
+                    protein_g=15.0,
+                    carbs_g=32.0,
+                    fat_g=16.0,
+                    sodium_mg=750.0,
+                ),
+            )
+        ],
+        needs_clarification=False,
+        clarifications=[],
+        extracted_water_ml=None,
+        notes=None,
+    ).model_dump_json()
+
+    half_payload = MealAnalysisResponse(
+        items=[
+            AnalyzedFoodItem(
+                name="Pepperoni Cheese Stuffed Crust With Mikes Hot Honey",
+                restaurant="DiGiorno",
+                portion_description="half pizza",
+                source="openfoodfacts",
+                source_ref="071921293949",
+                serving_multiplier=0.5,
+                grams_per_unit=None,
+                confidence=1.0,
+                nutrients=_req_nutrients(calories=165.0),
+            )
+        ],
+        needs_clarification=False,
+        clarifications=[],
+        extracted_water_ml=None,
+        notes=None,
+    ).model_dump_json()
+
+    responses = [single_payload, half_payload]
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"message": {"content": responses.pop(0)}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        single = analyzer.analyze_meal(
+            description="",
+            grounded_candidates=[digiorno],
+            scanned_barcodes=[{"code": "071921293949", "servings": 1}],
+        )
+        half = analyzer.analyze_meal(
+            description="half pizza",
+            grounded_candidates=[digiorno],
+            scanned_barcodes=[{"code": "071921293949", "servings": 1}],
+        )
+
+    s_n = single.items[0].nutrients
+    assert s_n.calories == 330.0
+    assert s_n.protein_g == 15.0
+    assert s_n.sodium_mg == 750.0
+
+    h_n = half.items[0].nutrients
+    assert h_n.calories == 825.0
+    assert h_n.protein_g == 37.5
+    assert h_n.carbs_g == 80.0
+    assert h_n.fat_g == 40.0
+    assert h_n.saturated_fat_g == 20.0
+    assert h_n.cholesterol_mg == 100.0
+    assert h_n.sodium_mg == 1875.0
+
+
+def test_process_single_entry_forwards_barcode_servings_and_scales_pizza(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from dishsense_worker import daemon
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+
+    digiorno = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="071921293949",
+        upc="71921293949",
+        name="Pepperoni Cheese Stuffed Crust With Mikes Hot Honey",
+        brand="DiGiorno",
+        serving_description="0.2 pizza plus hot honey packet (130 g)",
+        serving_grams=130.0,
+        nutrients_per_serving=NutrientValues(
+            calories=330.0,
+            protein_g=15.0,
+            carbs_g=32.0,
+            fat_g=16.0,
+            sodium_mg=750.0,
+            fiber_g=1.0,
+            sugar_g=5.0,
+            net_carbs_g=31.0,
+            saturated_fat_g=8.0,
+            cholesterol_mg=40.0,
+        ),
+    )
+
+    seen_barcodes: list[Any] = []
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        body = json.loads(_request.content.decode("utf-8"))
+        seen_barcodes.append(body["messages"][1]["content"])
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Pepperoni Cheese Stuffed Crust With Mikes Hot Honey",
+                    restaurant="DiGiorno",
+                    portion_description="0.2 pizza plus hot honey packet (130 g)",
+                    source="openfoodfacts",
+                    source_ref="071921293949",
+                    serving_multiplier=None,
+                    grams_per_unit=None,
+                    confidence=1.0,
+                    nutrients=_req_nutrients(calories=330.0, protein_g=15.0, sodium_mg=750.0),
+                )
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=None,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    monkeypatch.setattr(daemon, "lookup_barcode_dual", lambda *_a, **_k: digiorno)
+    monkeypatch.setattr(daemon, "search_local_usda", lambda *_a, **_k: [])
+    monkeypatch.setattr(daemon, "search_branded_foods", lambda *_a, **_k: [])
+
+    cfg = WorkerConfig(usda_local_db_path=str(tmp_path / "missing.db"))
+    cache = NutritionCache(tmp_path / "cache.sqlite")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        update, _ = daemon.process_single_entry(
+            {
+                "rawInput": {
+                    "text": "",
+                    "barcodes": [{"code": "071921293949", "servings": 2.5}],
+                    "photoPaths": [],
+                }
+            },
+            config=cfg,
+            analyzer=analyzer,
+            cache=cache,
+        )
+
+    assert "Barcode 071921293949: 2.5 serving(s)" in seen_barcodes[0]
+    assert update["totals"]["calories"] == 825
+    assert update["totals"]["protein_g"] == 37.5
+    assert update["totals"]["sodium_mg"] == 1875

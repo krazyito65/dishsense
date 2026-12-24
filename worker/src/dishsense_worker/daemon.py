@@ -212,12 +212,25 @@ def process_single_entry(
                 if cap is not None and added >= cap:
                     break
 
-        barcode_codes = [
-            str(bc.get("code") if isinstance(bc, dict) else bc).strip()
-            for bc in barcodes
-            if bc
+        scanned_barcodes_by_code: dict[str, float] = {}
+        for bc in barcodes:
+            if not bc:
+                continue
+            code = str(bc.get("code") if isinstance(bc, dict) else bc).strip()
+            if not code:
+                continue
+            raw_serv = bc.get("servings", 1.0) if isinstance(bc, dict) else 1.0
+            serv = (
+                float(raw_serv)
+                if isinstance(raw_serv, int | float) and raw_serv > 0
+                else 1.0
+            )
+            scanned_barcodes_by_code[code] = scanned_barcodes_by_code.get(code, 0.0) + serv
+        scanned_barcodes: list[dict[str, Any]] = [
+            {"code": code, "servings": serv}
+            for code, serv in scanned_barcodes_by_code.items()
         ]
-        barcode_codes = [code for code in barcode_codes if code]
+        barcode_codes = [bc["code"] for bc in scanned_barcodes]
 
         if custom_foods:
             cf_hits: list[GroundedFoodCandidate] = []
@@ -298,6 +311,7 @@ def process_single_entry(
             image_paths=pass2_images,
             clarification_answers=answered_clarifications or None,
             grounded_candidates=grounded or None,
+            scanned_barcodes=scanned_barcodes or None,
             is_receipt=parsed_text.is_receipt,
             visual_observations=visual_observations,
             keep_alive=0,
