@@ -2,10 +2,10 @@
 
 **DishSense** is a generic, open-source AI food and water logging platform built as a monorepo:
 - `packages/shared` (`@dishsense/shared`) — Zod v4 schemas, strict UTC/local-TZ utilities, unit conversions, `SHA3-256` token hashing, goal presets, Period-over-Period analytics, CSV formula-safe exporters.
-- `functions` (`@dishsense/functions`) — Firebase Cloud Functions 2nd Gen (`nodejs24`): `getSharedLogData`, `deleteUserAccount`, `onEntryUpdated` clarification push trigger.
-- `apps/web` (`@dishsense/web`) — React 19 + Vite 8 + Tailwind CSS v4 + Recharts dashboard & zero-login `/share/:token` doctor portal (includes Local Demo Sandbox when `.env` is unset).
-- `apps/mobile` (`@dishsense/mobile`) — Expo 58 + React Native 0.89 + Expo Router native Android app (iOS-ready).
-- `worker/` — Python `>=3.15` (`uv`) local idle/game-guarded AI worker (`faster-whisper`, Open Food Facts + USDA FDC SQLite cache, Ollama `gemma3:12b` with `keep_alive: 0`).
+- `functions` (`@dishsense/functions`) — Firebase Cloud Functions 2nd Gen (`nodejs24`): `getSharedLogData`, `deleteUserAccount`, `bootstrapAccountSession`, `adminManageAccounts` (including zero-knowledge backfill), `onEntryUpdated`, `onShareLinkWritten`.
+- `apps/web` (`@dishsense/web`) — React 19 + Vite 8 + Tailwind CSS v4 + Recharts Light-mode-first dashboard (plain-English macro labels, My Foods, 90-day Activity Log, up to 8 meal photos + lightbox), zero-login all-11-nutrient granular `/share/:token` doctor portal, `/privacy`, `/mobile-auth`, and Local Demo Sandbox when `.env` is unset.
+- `apps/mobile` (`@dishsense/mobile`) — Expo 58 + React Native 0.89 + Expo Router native Android app (iOS-ready) with `/mobile-auth` OAuth bridge (`dishsense://auth-callback`) and up to 8 compressed meal photos per entry.
+- `worker/` — Python `>=3.15` (`uv`) local idle/game-guarded AI worker (`faster-whisper`, My Foods priority, offline USDA FTS5 DB `usda.db`, Open Food Facts + USDA FDC SQLite cache, receipt PII pre-parser, hybrid Ollama `qwen3.5:9b` vision + `gemma3:12b` synthesis with `keep_alive: 0`, and 90-day `auditLogs`).
 
 ## Non-Negotiable Invariants
 1. **Strict UTC Storage / Local Display:** All timestamps written to Firestore, APIs, Storage metadata, and the worker MUST be ISO-8601 UTC strings ending in `Z` (`packages/shared/src/time.ts`). Frontends convert and bucket calendar days in the viewer's local IANA timezone.
@@ -17,6 +17,7 @@
 7. **Zero-Knowledge Admin Governance & Invite-Only Default:** Enrollment defaults to `"invite_only"` with atomic first-user Admin bootstrap (`POST /api/auth/bootstrap`). Admins can toggle `"invite_only"` ↔ `"open"`, pre-approve invites, manage admin roles (protecting the last active admin), and approve/disable/ban/delete accounts (`POST /api/admin/action`), **but MUST NEVER read any user's `/users/{uid}/**` health data or Storage media** without an explicit Share Link.
 8. **Zero Personal Data in Git:** Never commit personal names, emails, project IDs, API keys, or `.env` / `service-account*.json` files. Run `npm run check:secrets` before committing.
 9. **Apache-2.0 & 3-Layer Disclaimers:** Preserve `LICENSE` (`Apache-2.0`), `NOTICE`, `DISCLAIMER.md`, first-login consent gates (`disclaimerAcceptedVersion` + `disclaimerAcceptedAtUtc`), and the clinical/non-HIPAA/no-security-guarantee banner on `/share/:token` and printable Doctor PDF reports.
+10. **No Weight Tracking & Plain-English Macro Labels:** Never add body-weight logging or tracking (the Mifflin-St Jeor target calculator is strictly ephemeral). Spell out macro names and units in UI cards, pills, and headers (`calories`, `protein`, `carbs`, `fat`, `saturated fat`, `cholesterol`, `sodium`, `Weekday`, `Weekend`) rather than abbreviations (`P`, `C`, `F`, `Na`, `Cal`, `kcal`, `Sat Fat`, `Chol`, `wd`, `we`).
 
 ## Preferred Workflow (Antigravity CLI & Generic Agents)
 - For multi-file architectural changes, align via `/plan` before editing.

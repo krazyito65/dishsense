@@ -4,7 +4,10 @@
   - Always default strictly to **Light Mode** (`#FAF8F5` warm alabaster canvas, pure white elevated cards, warm charcoal `stone-900` typography, calm teal `#0F766E` primary accent, and distinct soft semantic ring colors per metric) with a matching Warm Dark toggle (`dishsense.theme` in `localStorage`).
   - Use **Hero Rings + Focused Slide-Over Drawers** (`MetricRingCard`, `LogFoodDrawer`, `LogWaterDrawer`, `EditMealDrawer`) rather than cluttered inline forms.
   - Keep navigation separated cleanly in the desktop left sidebar & mobile bottom bar: `Today`, `Reports`, `Doctor Share`, `Settings`, `Admin`.
-  - **Plain-English UX:** Do not surface raw developer jargon (model names, timezone IDs, enum status strings like `queued` / `paused_user_active` / `ollama_estimate`) directly in primary UI labels; keep extra details in hover tooltips only.
+  - **Plain-English UX:** Spell out macro names and units everywhere on UI cards, pills, charts, and headers (`calories`, `protein`, `carbs`, `fat`, `saturated fat`, `cholesterol`, `sodium`/`salt`, `Weekday`, `Weekend`) — never use abbreviations (`P`, `C`, `F`, `Na`, `Cal`, `kcal`, `Sat Fat`, `Chol`, `wd`, `we`). Do not surface raw developer jargon (model names, enum status strings like `queued` / `paused_user_active` / `ollama_estimate`) in primary labels; keep extra details in hover tooltips only. Showing the active IANA timezone on Reports and `/share/:token` is allowed for clinical clarity.
+  - **No Weight Tracking:** Never store or chart body weight; keep the Mifflin-St Jeor target calculator strictly ephemeral.
+- Support up to `MAX_PHOTOS_PER_ENTRY = 8` photos per meal with `PhotoLightbox` full-size viewing.
+- Keep Reports and zero-login `/share/:token` (`ReportNutrientExplorer`, `ReportGranularLog`) showing all 11 nutrients by default on shared links with granular daily/meal drill-downs, unit/timezone toggles, and full-10-nutrient itemized CSV export.
 - Always render timestamps and bucket daily totals in the viewer's local IANA timezone (`@dishsense/shared` `getLocalDayKey`, `formatLocalTime`).
 - Keep zero-config Demo Sandbox mode working whenever `VITE_FIREBASE_API_KEY` is unset so fresh GitHub clones run immediately.
 - Compress meal photos client-side to max `1280px` JPEG (`<= 0.82` quality) before uploading to Cloud Storage.

@@ -32,7 +32,7 @@ service cloud.firestore {
         && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$');
     }
 
-    // Owner profile and ALL nested subcollections (entries, waterLogs, shareLinks, devices, system).
+    // Owner profile and ALL nested subcollections (entries, waterLogs, shareLinks, customFoods, auditLogs, devices, system).
     // STRICT PRIVACY INVARIANT: Admins do NOT have read or write access here unless a user
     // explicitly creates a revocable Share Link.
     match /users/{uid} {

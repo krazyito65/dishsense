@@ -17,6 +17,8 @@ Write-Host "  3. Provision Cloud Storage in us-central1 (required for 5 GB Alway
 Write-Host "  4. Enable Authentication -> Google Sign-In (disable Anonymous & Email/Password)."
 Write-Host "  5. Enable Cloud Firestore, Cloud Functions (nodejs24), and Firebase Hosting."
 Write-Host "  6. Obtain a free USDA FoodData Central key at https://fdc.nal.usda.gov/api-key-signup"
+Write-Host "  7. Optional: build the offline USDA FTS5 database (cd worker; uv run python scripts/build_usda_db.py)"
+Write-Host "     and pull a dedicated vision model (OLLAMA_VISION_MODEL=qwen3.5:9b) for hybrid photo analysis."
 Write-Host ""
 
 if (-not $ProjectId) {
@@ -31,7 +33,14 @@ $firebaserc = @{
   projects = @{
     default = $ProjectId
   }
-} | ConvertTo-Json -Depth 3
+  targets = @{
+    $ProjectId = @{
+      hosting = @{
+        app = @($ProjectId)
+      }
+    }
+  }
+} | ConvertTo-Json -Depth 5
 Set-Content -Path ".firebaserc" -Value $firebaserc -Encoding UTF8
 Write-Host "Created .firebaserc targeting '$ProjectId'." -ForegroundColor Green
 

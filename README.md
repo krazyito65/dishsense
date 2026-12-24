@@ -4,10 +4,10 @@
 
 ## Architecture
 
-- **Web Dashboard & Doctor Portal (`apps/web`):** React 19, TypeScript, Vite 8, Tailwind CSS v4, Recharts. Works out of the box in a **Local Demo Sandbox** before Firebase is configured.
-- **Android Mobile App (`apps/mobile`, iOS-ready):** Expo 58, React Native 0.89, Expo Router. Supports live on-device speech-to-text, raw voice memo uploads (transcribed locally via `faster-whisper`), native barcode scanning, client-compressed meal photos, quick water logging, and clarifying-question push deep links.
-- **Cloud Backend (`functions/`, Firebase rules):** Node.js 24 2nd Gen Cloud Functions, strict **UTC** Firestore storage, `us-central1` Cloud Storage (5 GB Always Free tier), multi-OAuth federated login & account linking, **256-bit CSPRNG + `SHA3-256` revocable doctor share URLs**, and a full **Delete Account** erasure cascade.
-- **Local AI Worker (`worker/`):** Python 3.15+ managed by `uv`. Strict idle + game/GPU guard (`>=10m` mouse/keyboard idle, blocklisted games & high GPU load pause execution even on manual force), `faster-whisper` transcription, SQLite-cached nutrition grounding, structured-output `gemma3:12b` Ollama vision + JSON pipeline, and mandatory `keep_alive: 0` VRAM eviction.
+- **Web Dashboard & Doctor Portal (`apps/web`):** React 19, TypeScript, Vite 8, Tailwind CSS v4, Recharts. Light-mode-first Warm Minimalist UI (with Warm Dark toggle), plain-English spelled-out macro labels (no weight tracking), **My Foods** (`customFoods`), effective-dated **Goal History** with an ephemeral Mifflin-St Jeor target calculator, **90-day Activity / Audit Log**, up to **8 meal photos** with lightbox viewer, **all-11-nutrient granular Share Portal & Reports** (interactive nutrient explorer, nutrient-selectable Top 10 foods and meal timing, expandable daily breakdown, searchable Meal-by-Meal Explorer, viewer unit/timezone toggles, full-10-nutrient CSV exports), public `/privacy` page, and `/mobile-auth` OAuth bridge. Works out of the box in a **Local Demo Sandbox** before Firebase is configured.
+- **Android Mobile App (`apps/mobile`, iOS-ready):** Expo 58, React Native 0.89, Expo Router. Authenticates via the `/mobile-auth` browser bridge (`dishsense://auth-callback`), and supports live on-device speech-to-text, raw voice memo uploads (transcribed locally via `faster-whisper`), native barcode scanning, up to 8 client-compressed meal photos, quick water logging, clarifying-question push deep links, and Play Store release automation via `.github/workflows/build-android.yml`.
+- **Cloud Backend (`functions/`, Firebase rules):** Node.js 24 2nd Gen Cloud Functions (`getSharedLogData`, `deleteUserAccount`, `bootstrapAccountSession`, `adminManageAccounts` with zero-knowledge backfill, `onEntryUpdated`, `onShareLinkWritten`), Hosting target `"app"`, strict **UTC** Firestore storage with 90-day `auditLogs` TTL, `us-central1` Cloud Storage (5 GB Always Free tier), multi-OAuth federated login & account linking, **256-bit CSPRNG + `SHA3-256` revocable doctor share URLs**, and a full **Delete Account** erasure cascade.
+- **Local AI Worker (`worker/`):** Python 3.15+ managed by `uv`. Strict idle + game/GPU guard (`>=10m` mouse/keyboard idle, blocklisted games & high GPU load pause execution even on manual force; CLI supports `--ignore-game-guard` for explicit one-off overrides), `faster-whisper` transcription, **My Foods** override priority, offline USDA FNDDS/SR/Foundation SQLite FTS5 DB (`scripts/build_usda_db.py`), dual-source Open Food Facts + USDA Branded conflict checks, receipt PII pre-parser, deterministic Python nutrient scaling, **hybrid Ollama vision + JSON pipeline** (`OLLAMA_VISION_MODEL=qwen3.5:9b` photo/OCR pre-pass + `OLLAMA_MODEL=gemma3:12b` structured JSON synthesis), and mandatory `keep_alive: 0` VRAM eviction.
 - **Shared Domain (`packages/shared`):** Zod v4 schemas, strict UTC/local-timezone bucketing utilities, unit conversions (`fl oz ↔ mL`, `mg sodium ↔ g salt`), configurable goal/limit presets, period-over-period comparison analytics, CSV/formula-safe exporters, and a pure-TypeScript NIST `SHA3-256` helper.
 
 ## Quickstart
@@ -15,7 +15,7 @@
 ### Prerequisites
 - **Node.js `>= 24`** (see `.nvmrc`) and npm 12+
 - **Python `>= 3.15`** and **[uv](https://docs.astral.sh/uv/)** (`>= 0.14`)
-- **Ollama** running locally on `http://127.0.0.1:11434` (`ollama pull gemma3:12b`)
+- **Ollama** running locally (natively or in WSL) reachable at `http://127.0.0.1:11434` (`ollama pull gemma3:12b`; optionally `ollama pull qwen3.5:9b` for hybrid photo/OCR pre-pass)
 
 ### 1. Run Locally (Zero-Config Demo Mode)
 ```powershell
@@ -28,6 +28,7 @@ Opening the Web dashboard without `.env` starts an interactive **Local Demo Sand
 ### 2. Run Verification Suites
 ```powershell
 npm run check:secrets
+npm run build:shared
 npm run typecheck
 npm test
 npm run build --workspace=@dishsense/web
@@ -55,9 +56,13 @@ Key tips to stay within **\$0/month** free-tier quotas on Firebase Blaze:
 ```powershell
 cd worker
 cp .env.example .env
+# Optional: build offline USDA FNDDS/SR/Foundation SQLite FTS5 database
+uv run python scripts/build_usda_db.py
 uv run python -m dishsense_worker.daemon --once --dry-run
+# One-off manual processing ignoring the active game guard:
+# uv run python -m dishsense_worker.daemon --once --force --ignore-game-guard
 # Benchmark candidate Ollama vision models against golden dishes:
-uv run python scripts/benchmark_models.py --models gemma3:12b
+uv run python scripts/benchmark_models.py --models gemma3:12b qwen3.5:9b
 ```
 - **Windows background task:** `powershell -ExecutionPolicy Bypass -File worker/scripts/register-windows-task.ps1`
 - **macOS `launchd` template:** `worker/scripts/org.dishsense.worker.plist`
@@ -66,8 +71,8 @@ uv run python scripts/benchmark_models.py --models gemma3:12b
 1. **UTC Storage / Local Display:** All backend timestamps are ISO-8601 UTC (`...Z`). Frontends bucket daily totals and render times in the viewer's local IANA timezone.
 2. **Post-Quantum Share Tokens:** Share URLs use 256-bit CSPRNG tokens (32 random bytes, 43 base64url chars); Firestore indexes only the **NIST `SHA3-256`** digest.
 3. **Whole-Dish Parsing:** Composite dishes (*"orange chicken"*) stay one culinary entry rather than splitting into raw ingredients.
-4. **Zero Gaming Impact:** `keep_alive: 0` unloads Ollama VRAM after every batch, and active games / GPU loads pause processing even when `"Process Now"` is clicked.
-5. **Total Account Erasure:** Settings → **Danger Zone → Delete Account** re-authenticates, removes all share tokens, recursively deletes Firestore user data, wipes Cloud Storage files, removes `accountDirectory/{uid}`, and deletes the Auth record.
+4. **Zero Gaming Impact:** `keep_alive: 0` unloads Ollama VRAM after every batch, and active games / GPU loads pause processing even when Admin-only `"Analyze now"` / `"Process Now"` (`forceProcess: true`) is clicked.
+5. **Total Account Erasure:** **Settings → Account & Data → Delete Account** (Web) or **Settings → Delete Account** (Mobile) re-authenticates, removes all share tokens, recursively deletes Firestore user data (`entries`, `waterLogs`, `shareLinks`, `customFoods`, `auditLogs`), wipes Cloud Storage files, removes `accountDirectory/{uid}`, and deletes the Auth record.
 6. **Zero-Knowledge Admin Governance:** Instances start in **Invite-Only** mode; the very first OAuth user to sign in is atomically promoted to `admin`. Admins can toggle **Invite-Only ↔ Open Enrollment**, manage pre-approved invites, promote/demote admins, and approve/disable/ban/delete accounts—**without** ever gaining read access to any user's meals, water logs, photos, or nutrition goals.
 
 ## Agentic Documentation & Future Upgrades

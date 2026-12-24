@@ -18,11 +18,14 @@ uv run pytest
 ```
 
 ## Safe Dry-Run & Live Benchmark
-Always verify no game is active and check Ollama HTTP reachability (`http://127.0.0.1:11434/api/version`) before live inference:
+Always verify no game is active and check Ollama HTTP reachability (`http://127.0.0.1:11434/api/version`; on Windows, Ollama may run inside WSL rather than on PowerShell `PATH`) before live inference:
 ```powershell
 cd worker
+uv run python scripts/build_usda_db.py
 uv run python -m dishsense_worker.daemon --once --dry-run
-uv run python scripts/benchmark_models.py --models gemma3:12b
+# One-off manual run overriding an active game guard:
+# uv run python -m dishsense_worker.daemon --once --force --ignore-game-guard
+uv run python scripts/benchmark_models.py --models gemma3:12b qwen3.5:9b
 ```
 After any live Ollama call, confirm `0 MiB` VRAM stays allocated:
 ```powershell
@@ -35,7 +38,9 @@ Configure via `worker/.env`:
 - `GAME_PROCESS_BLOCKLIST=Wow.exe,WowClassic.exe,WowB.exe,ffxiv_dx11.exe`
 - `MAX_GPU_UTIL_PERCENT=15`
 - `MIN_FREE_VRAM_MIB=9500`
-- `OLLAMA_MODEL=gemma3:12b` (swap to `qwen3-vl:8b` or future multimodal tags anytime)
+- `OLLAMA_MODEL=gemma3:12b` (structured JSON synthesis; swap anytime after benchmarking)
+- `OLLAMA_VISION_MODEL=qwen3.5:9b` (optional hybrid photo/OCR pre-pass, sequentially unloaded via `keep_alive=0`)
+- `USDA_LOCAL_DB_PATH=./cache/usda.db` (offline USDA FNDDS/SR/Foundation SQLite FTS5 DB)
 
 ## Background Scheduling & Mac mini M3 Migration
 - **Windows:** `powershell -ExecutionPolicy Bypass -File worker/scripts/register-windows-task.ps1`

@@ -94,8 +94,18 @@ export function PrivacyPolicyPage({ theme, onToggleTheme }: PrivacyPolicyPagePro
                   when configured on the processing worker.
                 </li>
                 <li>
-                  <strong>Preferences &amp; Goals:</strong> Selected daily nutrition targets, units,
-                  and disclaimer acknowledgment timestamps (stored in UTC).
+                  <strong>Preferences &amp; Goals:</strong> Selected daily nutrition targets,
+                  effective-dated goal history, units, and disclaimer acknowledgment timestamps
+                  (stored in UTC).
+                </li>
+                <li>
+                  <strong>Saved Custom Foods (My Foods):</strong> Product names, serving sizes,
+                  barcodes, and nutrition label values you explicitly save for accurate reuse.
+                </li>
+                <li>
+                  <strong>Activity Log (90-Day History):</strong> Meal creation, AI processing
+                  summaries, and manual edit history stored privately under your account to help
+                  troubleshoot estimates; entries automatically expire after 90 days.
                 </li>
               </ul>
             </section>
@@ -161,7 +171,8 @@ export function PrivacyPolicyPage({ theme, onToggleTheme }: PrivacyPolicyPagePro
                   Android app).
                 </li>
                 <li>
-                  Open <strong>Settings → Delete Account</strong>.
+                  Open <strong>Settings → Account &amp; Data → Delete Account</strong> (or{" "}
+                  <strong>Settings → Delete Account</strong> on Android).
                 </li>
                 <li>
                   Type <strong>DELETE</strong> and confirm fresh Google re-authentication.
@@ -169,9 +180,9 @@ export function PrivacyPolicyPage({ theme, onToggleTheme }: PrivacyPolicyPagePro
               </ol>
               <p className="mt-2 text-xs leading-relaxed text-rose-950/90 dark:text-rose-100/90">
                 Deletion runs immediately and permanently wipes your food entries, water logs,
-                uploaded meal photos and audio files, active Share Links, account directory record,
-                and Firebase Authentication account. No backup copies are retained after deletion
-                completes.
+                saved custom foods, activity logs, uploaded meal photos and audio files, active
+                Share Links, account directory record, and Firebase Authentication account. No
+                backup copies are retained after deletion completes.
               </p>
             </section>
 
