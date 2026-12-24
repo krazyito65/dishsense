@@ -2399,3 +2399,222 @@ def test_write_audit_log_and_process_entry_audit_capture(tmp_path: Path, monkeyp
     assert audit_out["usedVisualPrepass"] is False
     assert audit_out["dishQueries"] == ["Orange chicken"]
     assert audit_out["totals"]["calories"] == 490
+
+
+def test_merge_upc_group_inherits_brand_from_usda_and_filters_unmentioned_burrito() -> None:
+    from dishsense_worker.nutrition_grounding import (
+        GroundedFoodCandidate,
+        NutrientValues,
+        _merge_upc_group,
+        brand_matches_user_input,
+    )
+
+    usda_burrito = GroundedFoodCandidate(
+        source="usda",
+        source_ref="2175024",
+        upc="183829000045",
+        name="BURRITO CHORIZO, MILD",
+        brand="Benson Restaurants, LLC",
+        serving_description="8 ONZ = 227 g",
+        serving_grams=227.0,
+        nutrients_per_serving=NutrientValues(calories=470.0, protein_g=23.0, sodium_mg=730.0),
+        updated="2023-01-10",
+    )
+    off_burrito = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="183829000045",
+        upc="183829000045",
+        name="Chorizo All-Natural Burrito",
+        brand=None,
+        serving_description="8 ONZ (227 g)",
+        serving_grams=227.0,
+        nutrients_per_serving=NutrientValues(calories=470.0, protein_g=23.0, sodium_mg=730.0),
+        updated="2025-05-01",
+    )
+
+    merged = _merge_upc_group([off_burrito, usda_burrito])
+    assert merged.source == "openfoodfacts"
+    assert merged.brand == "Benson Restaurants, LLC"
+    assert brand_matches_user_input(merged, "two breakfast chorizo burrito", None) is False
+    assert brand_matches_user_input(merged, "Benson chorizo burrito", None) is True
+
+
+def test_parse_meal_text_keeps_double_chicken_and_drops_pico_de_gallo() -> None:
+    from dishsense_worker.receipt_parser import parse_meal_text
+
+    parsed = parse_meal_text(
+        "Chipotle bowl, white rice, black beans, pico, sour cream, corn, double chicken"
+    )
+    lowered = [q.lower() for q in parsed.dish_queries]
+    assert "chipotle bowl" in lowered
+    assert "double chicken" in lowered
+    assert "pico" not in lowered
+    assert "sour cream" not in lowered
+
+    parsed_de_gallo = parse_meal_text("chicken bowl, pico de gallo, black beans, double chicken")
+    lowered2 = [q.lower() for q in parsed_de_gallo.dish_queries]
+    assert "pico de gallo" not in lowered2
+    assert "double chicken" in lowered2
+
+
+def test_usda_local_penalizes_dip_unless_explicitly_queried(tmp_path: Path) -> None:
+    import sqlite3
+
+    from dishsense_worker.usda_local import search_local_usda
+
+    db_path = tmp_path / "usda_chipotle.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE foods (
+                fdc_id INTEGER PRIMARY KEY,
+                source TEXT NOT NULL,
+                description TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT '',
+                calories REAL NOT NULL DEFAULT 0,
+                protein_g REAL NOT NULL DEFAULT 0,
+                carbs_g REAL NOT NULL DEFAULT 0,
+                fat_g REAL NOT NULL DEFAULT 0,
+                fiber_g REAL NOT NULL DEFAULT 0,
+                sugar_g REAL NOT NULL DEFAULT 0,
+                satfat_g REAL NOT NULL DEFAULT 0,
+                sodium_mg REAL NOT NULL DEFAULT 0,
+                cholesterol_mg REAL NOT NULL DEFAULT 0
+            );
+            CREATE TABLE portions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fdc_id INTEGER NOT NULL,
+                description TEXT NOT NULL,
+                grams REAL NOT NULL
+            );
+            CREATE VIRTUAL TABLE foods_fts USING fts5(
+                description,
+                content='foods',
+                content_rowid='fdc_id'
+            );
+            """
+        )
+        conn.executemany(
+            "INSERT INTO foods VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (101, "fndds", "Chipotle dip, regular", "Dips", 310, 2, 6, 30, 0, 1, 5, 520, 20),
+                (
+                    102,
+                    "fndds",
+                    "Chipotle chicken bowl",
+                    "Bowls",
+                    160,
+                    11,
+                    16,
+                    6,
+                    2,
+                    1,
+                    2,
+                    380,
+                    35,
+                ),
+            ],
+        )
+        conn.execute("INSERT INTO foods_fts(foods_fts) VALUES('rebuild')")
+        conn.commit()
+    finally:
+        conn.close()
+
+    bowl_hits = search_local_usda("chipotle bowl", db_path, limit=2)
+    assert bowl_hits[0].name == "Chipotle chicken bowl"
+
+    dip_hits = search_local_usda("chipotle dip", db_path, limit=2)
+    assert dip_hits[0].name == "Chipotle dip, regular"
+
+
+def test_process_single_entry_drops_brandless_off_on_non_packaged_photo_meal(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from dishsense_worker import daemon
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+    from dishsense_worker.ollama_pipeline import VisualInspectionResult
+
+    brandless_off = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="183829000045",
+        name="Chorizo All-Natural Burrito",
+        brand=None,
+        serving_description="1 burrito (227 g)",
+        nutrients_per_serving=NutrientValues(calories=470.0, protein_g=23.0, sodium_mg=730.0),
+    )
+
+    def make_analyzer(photo_types: list[Any]) -> Any:
+        class FakeAnalyzer:
+            model = "gemma3:12b"
+            vision_model = "qwen3.5:9b"
+
+            def extract_visual_context(
+                self, _paths: list[Path], *, keep_alive: int | str = 0
+            ) -> VisualInspectionResult:
+                return VisualInspectionResult(
+                    photo_types=photo_types,
+                    detected_restaurant=None,
+                    dish_queries=["chorizo burrito"],
+                    visual_observations="Chorizo burrito with 3 eggs and tater tots.",
+                )
+
+            def analyze_meal(self, **_kwargs: Any) -> MealAnalysisResponse:
+                return MealAnalysisResponse(
+                    items=[
+                        AnalyzedFoodItem(
+                            name="Chorizo Burrito",
+                            restaurant=None,
+                            portion_description="1 burrito",
+                            source="ollama_estimate",
+                            source_ref=None,
+                            confidence=0.85,
+                            nutrients=_req_nutrients(calories=1090, protein_g=46, fat_g=66),
+                        )
+                    ],
+                    needs_clarification=False,
+                    clarifications=[],
+                    extracted_water_ml=None,
+                    notes=None,
+                )
+
+        return FakeAnalyzer()
+
+    monkeypatch.setattr(daemon, "search_local_usda", lambda *_a, **_k: [])
+    monkeypatch.setattr(daemon, "search_branded_foods", lambda *_a, **_k: [brandless_off])
+
+    cfg = WorkerConfig(usda_local_db_path=str(tmp_path / "missing.db"))
+    cache = NutritionCache(tmp_path / "cache.sqlite")
+    audit_restaurant: dict[str, Any] = {}
+    daemon.process_single_entry(
+        {
+            "rawInput": {
+                "text": "breakfast chorizo burrito",
+                "barcodes": [],
+                "photoPaths": ["users/u1/entries/e1/photo_0.jpg"],
+            }
+        },
+        config=cfg,
+        analyzer=make_analyzer(["plated_food", "other"]),
+        cache=cache,
+        audit_out=audit_restaurant,
+        download_blob_fn=lambda _r, local: local.write_bytes(b"fake-jpg"),
+    )
+    assert audit_restaurant["groundedSources"] == []
+
+    audit_packaged: dict[str, Any] = {}
+    daemon.process_single_entry(
+        {
+            "rawInput": {
+                "text": "breakfast chorizo burrito",
+                "barcodes": [],
+                "photoPaths": ["users/u1/entries/e1/photo_0.jpg"],
+            }
+        },
+        config=cfg,
+        analyzer=make_analyzer(["packaged_product"]),
+        cache=cache,
+        audit_out=audit_packaged,
+        download_blob_fn=lambda _r, local: local.write_bytes(b"fake-jpg"),
+    )
+    assert [s["ref"] for s in audit_packaged["groundedSources"]] == ["183829000045"]

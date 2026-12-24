@@ -24,7 +24,12 @@ from .nutrition_grounding import (
     match_custom_foods,
     search_branded_foods,
 )
-from .ollama_pipeline import MealAnalysisResponse, OllamaDishAnalyzer, sum_nutrients
+from .ollama_pipeline import (
+    MealAnalysisResponse,
+    OllamaDishAnalyzer,
+    VisualInspectionResult,
+    sum_nutrients,
+)
 from .receipt_parser import parse_meal_text
 from .time_utils import utc_now_iso
 from .transcriber import transcribe_audio_file
@@ -145,6 +150,7 @@ def process_single_entry(
                 if tq.lower() not in {q.lower() for q in dish_queries}:
                     dish_queries.append(tq)
 
+        visual: VisualInspectionResult | None = None
         visual_observations: str | None = None
         used_visual_prepass = False
         active_model = str(getattr(analyzer, "model", config.ollama_model))
@@ -231,13 +237,21 @@ def process_single_entry(
 
         local_hits_added = 0
         local_db_path = Path(config.usda_local_db_path)
-        for q in dish_queries[:5]:
-            if local_hits_added >= 6:
+        for q in dish_queries[:7]:
+            if local_hits_added >= 8:
                 break
             hits = search_local_usda(q, local_db_path, limit=2)
             before = len(grounded)
-            add_grounded(hits, cap=6 - local_hits_added)
+            add_grounded(hits, cap=8 - local_hits_added)
             local_hits_added += len(grounded) - before
+
+        is_non_packaged_photo_meal = bool(
+            local_photos
+            and visual is not None
+            and not barcode_codes
+            and "packaged_product" not in visual.photo_types
+            and "nutrition_label" not in visual.photo_types
+        )
 
         branded_added = 0
         branded_queries: list[str] = []
@@ -261,6 +275,11 @@ def process_single_entry(
                         cache=cache,
                     )
                     if brand_matches_user_input(h, prompt_description, effective_restaurant)
+                    and not (
+                        is_non_packaged_photo_meal
+                        and h.source == "openfoodfacts"
+                        and not (h.brand and h.brand.strip())
+                    )
                 ]
                 before = len(grounded)
                 add_grounded(b_hits, cap=4 - branded_added)

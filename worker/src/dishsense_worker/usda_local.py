@@ -11,7 +11,17 @@ from .nutrition_grounding import GroundedFoodCandidate, NutrientValues, _clean_u
 _STOP_WORDS = frozenset(
     {"and", "the", "for", "with", "from", "have", "had", "ate", "some", "half", "side"}
 )
-_COMPONENT_KEYWORDS = ("filling", "seasoning", "mix", "shell", "crust")
+_COMPONENT_KEYWORDS = (
+    "filling",
+    "seasoning",
+    "mix",
+    "shell",
+    "crust",
+    "dip",
+    "dressing",
+    "sauce",
+    "gravy",
+)
 _REGULAR_PORTION_RE = re.compile(
     r"\b(?:small/regular|regular|medium|standard|1\s+serving|1\s+sandwich|1\s+taco|"
     r"1\s+burger|1\s+pita|1\s+wrap|1\s+burrito|1\s+bowl|1\s+entree|1\s+plate|"

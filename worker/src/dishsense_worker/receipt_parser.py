@@ -105,6 +105,7 @@ _MINOR_TOPPING_WORDS = frozenset(
         "dressing",
         "sauce",
         "salsa",
+        "pico",
         "guacamole",
         "sour",
         "cream",
@@ -161,6 +162,8 @@ _TOPPING_QUALIFIER_WORDS = frozenset(
         "on",
         "the",
         "side",
+        "de",
+        "gallo",
     }
 )
 
@@ -322,7 +325,7 @@ def _split_natural_queries(raw_text: str) -> tuple[str, ...]:
         queries.append(q)
         if _CONTAINED_DISH_RE.search(q):
             has_contained_dish = True
-        if len(queries) >= 5:
+        if len(queries) >= 8:
             break
     return tuple(queries)
 

@@ -748,12 +748,21 @@ def _merge_upc_group(candidates: list[GroundedFoodCandidate]) -> GroundedFoodCan
         seen_refs.add(key)
         deduped.append(c)
     winner = _pick_newest(deduped)
+    updates: dict[str, Any] = {}
+    if not (winner.brand and winner.brand.strip()):
+        inherited_brand = next(
+            (c.brand.strip() for c in deduped if c.brand and c.brand.strip()),
+            None,
+        )
+        if inherited_brand:
+            updates["brand"] = inherited_brand
     conflicts, options = detect_group_conflicts(deduped)
-    if not conflicts:
+    if conflicts:
+        updates["conflicts"] = conflicts
+        updates["competing_options"] = options
+    if not updates:
         return winner
-    return winner.model_copy(
-        update={"conflicts": conflicts, "competing_options": options}
-    )
+    return winner.model_copy(update=updates)
 
 
 def _word_tokens(text: str) -> set[str]:

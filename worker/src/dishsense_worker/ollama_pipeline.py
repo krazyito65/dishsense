@@ -83,6 +83,13 @@ CRITICAL RULES:
    - Keep each item's `calories` consistent with `4*protein_g + 4*carbs_g + 9*fat_g` and avoid
      inflating carbs or sugar on standard pitas or savory grilled meats (a regular 6-7" pita has
      ~33-38g carbs and ~1-2g sugar).
+   - Build-your-own bowls, loaded burritos & double-protein modifiers: when the user or a menu
+     screenshot lists explicit ingredients (e.g., Chipotle bowl with "double chicken", rice, beans,
+     corn salsa, sour cream; or a breakfast burrito with 3 eggs, chorizo, cheese, tater tots, and
+     aioli), sum EVERY listed ingredient's realistic macros (double grilled chicken is ~64g protein,
+     360 kcal, and ~250mg cholesterol BEFORE rice/beans/toppings; 3 large eggs alone are ~19g
+     protein, 15g fat, and ~555mg cholesterol). NEVER let a small frozen burrito or dip reference
+     override a loaded restaurant meal.
 5. WATER INTAKE: Do NOT add plain drinking water as an extra item alongside food, and NEVER
    create an item named `extracted_water_ml`. If the user mentions plain water (e.g., "with 20 oz
    water"), convert it to milliliters in `extracted_water_ml`. If the entry is a standalone bottled
@@ -182,15 +189,18 @@ VISION_PREPASS_PROMPT = (
     "Inspect these meal photos carefully. Identify each photo type "
     "(plated_food, nutrition_label, receipt, packaged_product, other), "
     "any visible restaurant or brand name, concise dish/product search queries "
-    "(up to 6, e.g. 'beef corn tortilla taco', 'lime agua fresca' — never include addresses, "
-    "prices, server names, or combo headers like 'Taco Mex'), and concrete visual ground truth "
-    "in visual_observations: exact item counts, relative portion size (e.g. small street tacos "
-    "vs. large restaurant tacos; thick palm-sized pastry vs. mini), tortilla/bread type and count "
-    "(single vs. double mini corn tortillas, flour, pita size), visible toppings AND notable "
-    "absences (e.g. 'no cheese', 'no creamy sauce', 'plain meat with cilantro/onion/lime'), "
-    "visible sides/cup sizes, verbatim Nutrition Facts numbers when a nutrition label is shown, "
-    "and verbatim dish names, ingredient descriptions, and printed calorie counts (e.g. "
-    "'Calories 125') when cafe menu signs or placards are shown. "
+    "(up to 6, strictly culinary dish or product names like 'beef corn tortilla taco' or "
+    "'lime agua fresca' — never include addresses, prices, server names, combo headers like "
+    "'Taco Mex', or descriptions of foil wrappers, paper liners, or plates), and concrete "
+    "visual ground truth in visual_observations: exact item counts, relative portion size "
+    "(e.g. small street tacos vs. large restaurant tacos; thick palm-sized pastry vs. mini), "
+    "tortilla/bread type and count (single vs. double mini corn tortillas, flour, pita size), "
+    "visible toppings AND notable absences (e.g. 'no cheese', 'no creamy sauce', 'plain meat "
+    "with cilantro/onion/lime'), visible sides/cup sizes, verbatim Nutrition Facts numbers when "
+    "a nutrition label is shown, and verbatim dish titles, ingredient lists, and printed calorie "
+    "counts (e.g. 'Calories 125') when cafe menu signs, placards, or delivery-app menu "
+    "screenshots are shown. NEVER label foil-wrapped or paper-lined restaurant/takeout food as "
+    "'frozen' or 'packaged' unless retail packaging or a box is actually visible. "
     "Return ONLY valid JSON matching the schema."
 )
 
