@@ -126,15 +126,25 @@ export function PrivacyPolicyPage({ theme, onToggleTheme }: PrivacyPolicyPagePro
 
             <section className="space-y-1.5">
               <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
-                4. Sharing &amp; Zero-Knowledge Admin Privacy
+                4. Sharing, Access Boundaries &amp; Debugging
               </h2>
               <p>
                 Your logs are private to your authenticated account by default. Other people —
-                including a doctor or nutritionist — can only view your logs if you explicitly
-                create a revocable read-only Share Link (hashed server-side with SHA3-256).
-                Instance administrators manage enrollment and account moderation, but{" "}
-                <strong>cannot read your meals, water logs, photos, or nutrition goals</strong>{" "}
-                without an explicit Share Link.
+                including a doctor or nutritionist — can only view your logs through the app if you
+                explicitly create a revocable read-only Share Link (hashed server-side with
+                SHA3-256).
+              </p>
+              <p>
+                Within the app&apos;s security rules and Admin panel, in-app administrators manage
+                enrollment and account moderation without access to other users&apos; meals, water
+                logs, photos, or goals. However, <strong>DishSense is not end-to-end encrypted</strong>
+                : the instance operator (the Firebase project owner and local AI worker host) has
+                backend infrastructure access and{" "}
+                <strong>
+                  may inspect stored logs, uploaded media, or 90-day activity logs for
+                  troubleshooting, debugging, and improving meal-analysis accuracy
+                </strong>
+                .
               </p>
             </section>
 

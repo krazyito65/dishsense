@@ -135,15 +135,17 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
         </p>
       </div>
 
-      {/* Zero-Knowledge Privacy Callout */}
+      {/* In-App Admin Access Boundary Callout */}
       <section className="flex items-start gap-3 rounded-2xl border border-sky-200 bg-sky-50/70 p-4 dark:border-sky-500/30 dark:bg-sky-950/20">
         <Lock className="mt-0.5 h-5 w-5 shrink-0 text-sky-700 dark:text-sky-400" />
         <div className="text-xs text-sky-950 dark:text-sky-100">
-          <p className="font-semibold">Privacy protection enforced</p>
+          <p className="font-semibold">In-app access boundary enforced</p>
           <p className="mt-0.5 text-sky-900/80 dark:text-stone-300">
-            Admins can approve, disable, ban, or delete accounts, but{" "}
-            <strong>cannot view any user&apos;s meals, water logs, photos, or goals</strong> unless
-            that person shares a read-only link.
+            In-app admins can approve, disable, ban, or delete accounts, but{" "}
+            <strong>cannot view any user&apos;s meals, water logs, photos, or goals</strong>{" "}
+            through the app or Admin API unless that person shares a read-only link. (DishSense is
+            not end-to-end encrypted; Firebase project owners and backend operators still have
+            infrastructure access for operations and debugging.)
           </p>
         </div>
       </section>
