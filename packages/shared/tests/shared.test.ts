@@ -7,9 +7,12 @@ import {
   AUDIT_LOG_RETENTION_DAYS,
   AuditLogEventSchema,
   buildCalendarMonthGrid,
+  buildDecadeYearGrid,
   buildDoctorReportModel,
   CLINICAL_REPORT_DISCLAIMER_TEXT,
   collectDaysWithData,
+  collectMonthsWithData,
+  collectYearsWithData,
   comparePeriods,
   computeAuditTimestamps,
   computeMacroCalorieSplit,
@@ -33,6 +36,7 @@ import {
   FoodEntrySchema,
   formatMealHeadline,
   formatMonthHeading,
+  formatShortMonth,
   generateShareToken,
   getLocalDayKey,
   getLocalHour,
@@ -44,6 +48,7 @@ import {
   isUtcIso,
   isWeekendDayKey,
   lbToKg,
+  makeMonthKey,
   mlToFlOz,
   PreApprovedInviteSchema,
   rankFoodsByMetric,
@@ -958,5 +963,23 @@ describe("Calendar Date Picker Helpers", () => {
       "America/Chicago",
     );
     expect(Array.from(days).sort()).toEqual(["2026-12-20", "2026-12-24"]);
+  });
+
+  it("builds decade year grids, formats short months, and rolls up months/years with data", () => {
+    expect(makeMonthKey(2026, 3)).toBe("2026-03");
+    expect(makeMonthKey(2026, 12)).toBe("2026-12");
+    expect(formatShortMonth(12)).toContain("Dec");
+
+    const decade = buildDecadeYearGrid(2026);
+    expect(decade.decadeStart).toBe(2020);
+    expect(decade.decadeEnd).toBe(2029);
+    expect(decade.years).toHaveLength(12);
+    expect(decade.years[0]).toEqual({ year: 2019, inDecade: false });
+    expect(decade.years[11]).toEqual({ year: 2030, inDecade: false });
+    expect(decade.years.filter((y) => y.inDecade)).toHaveLength(10);
+
+    const days = new Set(["2025-11-05", "2026-12-20", "2026-12-24"]);
+    expect(Array.from(collectMonthsWithData(days)).sort()).toEqual(["2025-11", "2026-12"]);
+    expect(Array.from(collectYearsWithData(days)).sort()).toEqual([2025, 2026]);
   });
 });

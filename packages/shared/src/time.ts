@@ -268,3 +268,80 @@ export function collectDaysWithData(
   }
   return days;
 }
+
+export interface CalendarYearCell {
+  year: number;
+  inDecade: boolean;
+}
+
+export interface CalendarDecadeGrid {
+  decadeStart: number;
+  decadeEnd: number;
+  years: CalendarYearCell[];
+}
+
+/**
+ * Builds a YYYY-MM month key from a year and 1-indexed month (1..12).
+ */
+export function makeMonthKey(year: number, month1To12: number): string {
+  if (!Number.isInteger(month1To12) || month1To12 < 1 || month1To12 > 12) {
+    throw new Error(`Invalid month "${month1To12}". Expected integer 1..12.`);
+  }
+  return `${String(year).padStart(4, "0")}-${String(month1To12).padStart(2, "0")}`;
+}
+
+/**
+ * Formats a 1-indexed month (1..12) into its short localized name (e.g. "Dec").
+ */
+export function formatShortMonth(month1To12: number): string {
+  if (!Number.isInteger(month1To12) || month1To12 < 1 || month1To12 > 12) {
+    throw new Error(`Invalid month "${month1To12}". Expected integer 1..12.`);
+  }
+  const anchor = new Date(Date.UTC(2026, month1To12 - 1, 15, 12, 0, 0));
+  return new Intl.DateTimeFormat(undefined, {
+    timeZone: "UTC",
+    month: "short",
+  }).format(anchor);
+}
+
+/**
+ * Builds a 12-cell decade year grid (decadeStart - 1 through decadeStart + 10).
+ */
+export function buildDecadeYearGrid(anchorYear: number): CalendarDecadeGrid {
+  const decadeStart = Math.floor(anchorYear / 10) * 10;
+  const decadeEnd = decadeStart + 9;
+  const years: CalendarYearCell[] = [];
+  for (let y = decadeStart - 1; y <= decadeStart + 10; y++) {
+    years.push({
+      year: y,
+      inDecade: y >= decadeStart && y <= decadeEnd,
+    });
+  }
+  return { decadeStart, decadeEnd, years };
+}
+
+/**
+ * Extracts distinct YYYY-MM month keys from a set of YYYY-MM-DD day keys.
+ */
+export function collectMonthsWithData(daysWithData: ReadonlySet<string>): Set<string> {
+  const months = new Set<string>();
+  for (const dayKey of daysWithData) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) {
+      months.add(dayKey.slice(0, 7));
+    }
+  }
+  return months;
+}
+
+/**
+ * Extracts distinct numeric years from a set of YYYY-MM-DD day keys.
+ */
+export function collectYearsWithData(daysWithData: ReadonlySet<string>): Set<number> {
+  const years = new Set<number>();
+  for (const dayKey of daysWithData) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) {
+      years.add(Number(dayKey.slice(0, 4)));
+    }
+  }
+  return years;
+}
