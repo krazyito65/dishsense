@@ -1,9 +1,11 @@
 import {
   ALL_METRIC_KEYS,
+  collectDaysWithData,
   evaluateGoalProgress,
   flOzToMl,
   formatLocalTime,
   formatMealHeadline,
+  formatShortDay,
   formatSodiumValue,
   formatWaterValue,
   getLocalDayKey,
@@ -16,6 +18,7 @@ import {
   type FoodEntry,
   type MetricKey,
 } from "@dishsense/shared";
+import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import {
@@ -26,6 +29,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { MobileDayPickerModal } from "../../src/components/MobileDayPickerModal";
 import {
   deleteMobileMealEntry,
   deleteMobileWater,
@@ -90,6 +94,7 @@ export default function TodayScreen() {
   const todayKey = todayLocalDayKey(tz);
 
   const [selectedDay, setSelectedDay] = useState(todayKey);
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -162,6 +167,11 @@ export default function TodayScreen() {
   const pendingClarifications = useMemo(
     () => entries.filter((e) => e.status === "needs_clarification" && e.clarifications.length > 0),
     [entries],
+  );
+
+  const daysWithData = useMemo(
+    () => collectDaysWithData(entries, waterLogs, tz),
+    [entries, waterLogs, tz],
   );
 
   if (!profile) {
@@ -314,6 +324,26 @@ export default function TodayScreen() {
         >
           <Text style={[styles.dayNavText, { color: colors.textPrimary }]}>‹ Prev</Text>
         </Pressable>
+        <Pressable
+          accessibilityLabel="Choose date"
+          style={[
+            styles.dayNavBtn,
+            styles.datePickerBtn,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}
+          onPress={() => setDatePickerOpen(true)}
+        >
+          <Ionicons name="calendar-outline" size={14} color={colors.teal} />
+          <Text style={[styles.dayNavText, { color: colors.textPrimary }]}>
+            {formatShortDay(selectedDay)}
+          </Text>
+        </Pressable>
+        <Pressable
+          style={[styles.dayNavBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+          onPress={() => setSelectedDay((d) => shiftDayKey(d, 1))}
+        >
+          <Text style={[styles.dayNavText, { color: colors.textPrimary }]}>Next ›</Text>
+        </Pressable>
         {selectedDay !== todayKey && (
           <Pressable
             style={[styles.dayNavBtn, { backgroundColor: colors.tealSoft, borderColor: colors.teal }]}
@@ -322,13 +352,19 @@ export default function TodayScreen() {
             <Text style={[styles.dayNavText, { color: colors.tealText }]}>Jump to Today</Text>
           </Pressable>
         )}
-        <Pressable
-          style={[styles.dayNavBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
-          onPress={() => setSelectedDay((d) => shiftDayKey(d, 1))}
-        >
-          <Text style={[styles.dayNavText, { color: colors.textPrimary }]}>Next ›</Text>
-        </Pressable>
       </View>
+
+      <MobileDayPickerModal
+        visible={datePickerOpen}
+        selectedDay={selectedDay}
+        todayKey={todayKey}
+        daysWithData={daysWithData}
+        onSelectDay={(d) => {
+          setSelectedDay(d);
+          setDatePickerOpen(false);
+        }}
+        onClose={() => setDatePickerOpen(false)}
+      />
 
       {/* Daily Summary Card */}
       <View
@@ -714,12 +750,17 @@ const styles = StyleSheet.create({
   },
   syncDot: { width: 7, height: 7, borderRadius: 4 },
   syncText: { fontSize: 11, fontWeight: "500" },
-  dayNavRow: { flexDirection: "row", gap: 8 },
+  dayNavRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
   dayNavBtn: {
     borderRadius: 999,
     borderWidth: 1,
     paddingHorizontal: 12,
     paddingVertical: 6,
+  },
+  datePickerBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
   },
   dayNavText: { fontSize: 12, fontWeight: "600" },
   surfaceCard: {

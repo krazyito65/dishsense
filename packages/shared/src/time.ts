@@ -171,3 +171,100 @@ export function countCalendarDaysInclusive(fromDay: string, toDay: string): numb
   if (endMs < startMs) return 0;
   return Math.round((endMs - startMs) / 86_400_000) + 1;
 }
+
+export interface CalendarDayCell {
+  dayKey: string;
+  dayOfMonth: number;
+  inMonth: boolean;
+}
+
+/**
+ * Validates a YYYY-MM-DD day key and returns its YYYY-MM month key.
+ */
+export function getMonthKey(dayKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!match) {
+    throw new Error(`Invalid day key "${dayKey}". Expected YYYY-MM-DD.`);
+  }
+  return dayKey.slice(0, 7);
+}
+
+/**
+ * Shifts a YYYY-MM month key by whole calendar months (DST-safe via UTC noon anchor on the 15th).
+ */
+export function shiftMonthKey(monthKey: string, deltaMonths: number): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) {
+    throw new Error(`Invalid month key "${monthKey}". Expected YYYY-MM.`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const anchor = new Date(Date.UTC(year, month - 1 + deltaMonths, 15, 12, 0, 0));
+  return anchor.toISOString().slice(0, 7);
+}
+
+/**
+ * Formats a YYYY-MM month key (e.g. "2026-12") into a localized heading (e.g. "December 2026").
+ */
+export function formatMonthHeading(monthKey: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) {
+    throw new Error(`Invalid month key "${monthKey}". Expected YYYY-MM.`);
+  }
+  const anchor = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 15, 12, 0, 0));
+  return new Intl.DateTimeFormat(undefined, {
+    timeZone: "UTC",
+    month: "long",
+    year: "numeric",
+  }).format(anchor);
+}
+
+/**
+ * Builds a Sunday-through-Saturday calendar grid (28, 35, or 42 cells) for a YYYY-MM month key.
+ */
+export function buildCalendarMonthGrid(monthKey: string): CalendarDayCell[] {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) {
+    throw new Error(`Invalid month key "${monthKey}". Expected YYYY-MM.`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const firstDow = new Date(Date.UTC(year, month - 1, 1, 12, 0, 0)).getUTCDay();
+  const daysInMonth = new Date(Date.UTC(year, month, 0, 12, 0, 0)).getUTCDate();
+  const totalCells = Math.ceil((firstDow + daysInMonth) / 7) * 7;
+  const gridStart = shiftDayKey(`${monthKey}-01`, -firstDow);
+  const monthPrefix = `${monthKey}-`;
+
+  const cells: CalendarDayCell[] = [];
+  for (let i = 0; i < totalCells; i++) {
+    const dayKey = shiftDayKey(gridStart, i);
+    cells.push({
+      dayKey,
+      dayOfMonth: Number(dayKey.slice(8, 10)),
+      inMonth: dayKey.startsWith(monthPrefix),
+    });
+  }
+  return cells;
+}
+
+/**
+ * Collects all local YYYY-MM-DD day keys that have at least one food entry or water log.
+ */
+export function collectDaysWithData(
+  entries: readonly { loggedAtUtc: string }[],
+  waterLogs: readonly { loggedAtUtc: string }[],
+  timeZone: string,
+): Set<string> {
+  const days = new Set<string>();
+  for (const entry of entries) {
+    if (isUtcIso(entry.loggedAtUtc)) {
+      days.add(getLocalDayKey(entry.loggedAtUtc, timeZone));
+    }
+  }
+  for (const log of waterLogs) {
+    if (isUtcIso(log.loggedAtUtc)) {
+      days.add(getLocalDayKey(log.loggedAtUtc, timeZone));
+    }
+  }
+  return days;
+}

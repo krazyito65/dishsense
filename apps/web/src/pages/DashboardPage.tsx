@@ -1,5 +1,6 @@
 import {
   ALL_METRIC_KEYS,
+  collectDaysWithData,
   flOzToMl,
   formatLocalTime,
   formatMealHeadline,
@@ -31,6 +32,7 @@ import {
   Utensils,
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
+import { DayPickerPopover } from "../components/DayPickerPopover.js";
 import { EditMealDrawer } from "../components/EditMealDrawer.js";
 import { LogFoodDrawer } from "../components/LogFoodDrawer.js";
 import { LogWaterDrawer } from "../components/LogWaterDrawer.js";
@@ -185,6 +187,11 @@ export function DashboardPage({
     [entries],
   );
 
+  const daysWithData = useMemo(
+    () => collectDaysWithData(entries, waterLogs, viewerTimeZone),
+    [entries, waterLogs, viewerTimeZone],
+  );
+
   const resolvedGoals = useMemo(
     () => resolveGoalsForDay(selectedDay, profile.goals, profile.goalHistory),
     [selectedDay, profile.goals, profile.goalHistory],
@@ -253,7 +260,7 @@ export function DashboardPage({
               Jump to Today
             </button>
           )}
-          <div className="flex items-center rounded-xl border border-stone-200 bg-white p-0.5 shadow-xs dark:border-stone-800 dark:bg-[#1E1B18]">
+          <div className="flex items-center gap-0.5 rounded-xl border border-stone-200 bg-white p-0.5 shadow-xs dark:border-stone-800 dark:bg-[#1E1B18]">
             <button
               type="button"
               onClick={() => onSelectDay(shiftDayKey(selectedDay, -1))}
@@ -262,6 +269,12 @@ export function DashboardPage({
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
+            <DayPickerPopover
+              selectedDay={selectedDay}
+              todayKey={todayKey}
+              daysWithData={daysWithData}
+              onSelectDay={onSelectDay}
+            />
             <button
               type="button"
               onClick={() => onSelectDay(shiftDayKey(selectedDay, 1))}

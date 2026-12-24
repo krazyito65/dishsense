@@ -6,8 +6,10 @@ import {
   ALL_FOOD_METRIC_KEYS,
   AUDIT_LOG_RETENTION_DAYS,
   AuditLogEventSchema,
+  buildCalendarMonthGrid,
   buildDoctorReportModel,
   CLINICAL_REPORT_DISCLAIMER_TEXT,
+  collectDaysWithData,
   comparePeriods,
   computeAuditTimestamps,
   computeMacroCalorieSplit,
@@ -30,9 +32,11 @@ import {
   flOzToMl,
   FoodEntrySchema,
   formatMealHeadline,
+  formatMonthHeading,
   generateShareToken,
   getLocalDayKey,
   getLocalHour,
+  getMonthKey,
   GOAL_PRESETS,
   GoalHistoryEntrySchema,
   hasAcceptedCurrentDisclaimer,
@@ -43,6 +47,7 @@ import {
   mlToFlOz,
   PreApprovedInviteSchema,
   rankFoodsByMetric,
+  shiftMonthKey,
   resolveGoalsForDay,
   saltGramsToSodiumMg,
   SHARE_TOKEN_HASH_REGEX,
@@ -910,5 +915,48 @@ describe("Custom Foods, Goal History, Target Calculator & Period Insights", () =
     expect(csv).toContain(",96,yes,");
     expect(csv).not.toContain("Grilled Chicken Salad");
     expect(csv).not.toContain(",water,");
+  });
+});
+
+describe("Calendar Date Picker Helpers", () => {
+  it("computes and shifts month keys and formats month headings", () => {
+    expect(getMonthKey("2026-12-24")).toBe("2026-12");
+    expect(shiftMonthKey("2026-12", 1)).toBe("2027-01");
+    expect(shiftMonthKey("2026-01", -1)).toBe("2025-12");
+    const heading = formatMonthHeading("2026-12");
+    expect(heading).toContain("December");
+    expect(heading).toContain("2026");
+  });
+
+  it("builds DST-safe Sunday-through-Saturday calendar grids including leap years", () => {
+    const dec2026 = buildCalendarMonthGrid("2026-12");
+    expect(dec2026).toHaveLength(35);
+    expect(dec2026[0]).toEqual({ dayKey: "2026-11-29", dayOfMonth: 29, inMonth: false });
+    expect(dec2026[dec2026.length - 1]).toEqual({
+      dayKey: "2027-01-02",
+      dayOfMonth: 2,
+      inMonth: false,
+    });
+    expect(dec2026.filter((c) => c.inMonth)).toHaveLength(31);
+
+    const feb2024 = buildCalendarMonthGrid("2024-02");
+    expect(feb2024.some((c) => c.dayKey === "2024-02-29" && c.inMonth)).toBe(true);
+
+    const feb2026 = buildCalendarMonthGrid("2026-02");
+    expect(feb2026).toHaveLength(28);
+    expect(feb2026[0]?.dayKey).toBe("2026-02-01");
+    expect(feb2026[27]?.dayKey).toBe("2026-02-28");
+  });
+
+  it("collects local day keys for food-only, water-only, and late-night UTC entries", () => {
+    const days = collectDaysWithData(
+      [
+        { loggedAtUtc: "2026-12-25T03:00:00.000Z" }, // 2026-12-24 21:00 CST
+        { loggedAtUtc: "not-a-valid-timestamp" },
+      ],
+      [{ loggedAtUtc: "2026-12-20T18:00:00.000Z" }],
+      "America/Chicago",
+    );
+    expect(Array.from(days).sort()).toEqual(["2026-12-20", "2026-12-24"]);
   });
 });
