@@ -63,8 +63,14 @@ CRITICAL RULES:
      taco; `null` otherwise). When a reference serving is a fraction or multiple of a whole item
      (e.g., `per 0.2 pizza` or `per 2 slices`), express `serving_multiplier` in reference servings
      (`1.0` for `0.2 pizza`, `2.5` for `half pizza`, `5.0` for `1 whole pizza`, `1.0` for
-     `2 slices`) — NEVER copy `0.2` or `0.5` verbatim. Python deterministically scales all 10
-     nutrients from the reference so you never drop digits or swap columns.
+     `2 slices`) — NEVER copy `0.2` or `0.5` verbatim. When a grounded reference has a weight-only
+     serving (e.g., `per 90g`, `per 28g` with NO piece count) and the user specifies a piece count
+     (`15 nuggets`, `12 crackers`), NEVER set `serving_multiplier` to the piece count against the
+     full-serving weight; either set `grams_per_unit` to one piece's weight (using sibling
+     `[usda_local]` portions like `1 nugget = 16 g`) with `serving_multiplier=<count>`, OR divide
+     by pieces per serving (`3.0` for 15 nuggets at ~5 pieces/90 g) with `grams_per_unit=null`.
+     Python deterministically scales all 10 nutrients from the reference so you never drop digits
+     or swap columns.
    - If no reference matches, set source="ollama_estimate", source_ref=null,
      serving_multiplier=null, and grams_per_unit=null.
 3. LABEL CONFLICTS -> CLARIFYING QUESTION:
@@ -311,9 +317,103 @@ def _normalize_portion_unit(unit: str) -> str:
     return cleaned
 
 
+_GENERIC_PIECE_UNITS = frozenset({"piece", "pc", "pcs", "item", "unit", "each"})
+
+_COUNTABLE_FOOD_PIECE_UNITS = frozenset(
+    {
+        "nugget",
+        "tender",
+        "strip",
+        "wing",
+        "drumette",
+        "meatball",
+        "stick",
+        "bite",
+        "pop",
+        "dumpling",
+        "gyoza",
+        "potsticker",
+        "wonton",
+        "ravioli",
+        "shrimp",
+        "cracker",
+        "chip",
+        "cookie",
+        "wafer",
+        "pretzel",
+        "fry",
+        "tot",
+        "tater",
+        "ring",
+        "roll",
+        "link",
+        "patty",
+        "slice",
+        "cube",
+        "ball",
+        "chunk",
+        "floret",
+        "berry",
+        "grape",
+        "olive",
+        "almond",
+        "nut",
+    }
+)
+
+_PORTION_WEIGHT_RE = re.compile(
+    r"^\s*(.+?)\s*(?:=|\()\s*(\d+(?:\.\d+)?)\s*g\s*\)?\s*$",
+    re.IGNORECASE,
+)
+
+_PORTION_MATCH_STOP_WORDS = frozenset({"with", "and", "the", "for", "from", "nfs"})
+
+_DEFAULT_BITE_UNIT_GRAMS: dict[str, float] = {
+    "nugget": 18.0,
+    "bite": 15.0,
+    "tot": 10.0,
+    "tater": 10.0,
+    "cracker": 4.0,
+    "chip": 2.0,
+    "pretzel": 3.0,
+    "fry": 6.0,
+    "meatball": 20.0,
+    "dumpling": 25.0,
+    "gyoza": 25.0,
+    "potsticker": 25.0,
+    "wonton": 20.0,
+    "shrimp": 14.0,
+    "stick": 25.0,
+    "cookie": 15.0,
+    "wafer": 10.0,
+    "wing": 35.0,
+    "tender": 40.0,
+    "strip": 35.0,
+}
+
+
+def _units_compatible(unit_a: str, unit_b: str) -> bool:
+    if unit_a == unit_b:
+        return True
+    if unit_a in _GENERIC_PIECE_UNITS and unit_b in _GENERIC_PIECE_UNITS:
+        return True
+    return (unit_a in _GENERIC_PIECE_UNITS and unit_b in _COUNTABLE_FOOD_PIECE_UNITS) or (
+        unit_b in _GENERIC_PIECE_UNITS and unit_a in _COUNTABLE_FOOD_PIECE_UNITS
+    )
+
+
+def _name_match_tokens(text: str) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]+", text.lower())
+        if len(tok) >= 3 and tok not in _PORTION_MATCH_STOP_WORDS
+    }
+
+
 def _extract_leading_quantity_unit(text: str) -> tuple[float, str] | None:
     """Extract leading `(quantity, singular_unit)` while ignoring weight/volume units."""
     norm = " ".join(text.strip().lower().split())
+    norm = re.sub(r"^(?:about|approx\.?|approximately|~)\s+", "", norm)
     if not norm:
         return None
 
@@ -379,7 +479,7 @@ def _infer_multiplier_from_portion(
         if (
             cand_qu is not None
             and portion_qu is not None
-            and portion_qu[1] == cand_qu[1]
+            and _units_compatible(portion_qu[1], cand_qu[1])
             and cand_qu[0] > 0
         ):
             return min(50.0, max(0.1, round(portion_qu[0] / cand_qu[0], 4)))
@@ -416,7 +516,7 @@ def _resolve_grounded_serving_multiplier(
     if (
         cand_qu is not None
         and portion_qu is not None
-        and portion_qu[1] == cand_qu[1]
+        and _units_compatible(portion_qu[1], cand_qu[1])
         and cand_qu[0] > 0
         and abs(cand_qu[0] - 1.0) > 1e-6
     ):
@@ -452,6 +552,60 @@ def _resolve_grounded_serving_multiplier(
         return float(item.serving_multiplier)
 
     return inferred
+
+
+def _infer_unit_grams_for_weight_only_serving(
+    item: AnalyzedFoodItem,
+    cand: GroundedFoodCandidate,
+    *,
+    resolved_mult: float,
+    grounded_candidates: list[GroundedFoodCandidate] | None = None,
+) -> float | None:
+    """Guard against multiplying a weight-only serving (e.g. '90g') by a piece count."""
+    if item.grams_per_unit is not None:
+        return None
+    if cand.per_100g is None or cand.source == "custom" or cand.serving_grams is None:
+        return None
+    if _extract_leading_quantity_unit(cand.serving_description) is not None:
+        return None
+    portion_qu = _extract_leading_quantity_unit(item.portion_description)
+    if portion_qu is None:
+        return None
+    portion_qty, portion_unit = portion_qu
+    if portion_qty < 2.0 or (
+        portion_unit not in _COUNTABLE_FOOD_PIECE_UNITS
+        and portion_unit not in _GENERIC_PIECE_UNITS
+    ):
+        return None
+    if abs(resolved_mult - portion_qty) > max(0.05, 0.05 * portion_qty):
+        return None
+
+    target_tokens = _name_match_tokens(cand.name) | _name_match_tokens(item.name)
+    portion_pools: list[list[str]] = []
+    if cand.portions:
+        portion_pools.append(cand.portions)
+    for sib in grounded_candidates or []:
+        if sib is cand or not sib.portions:
+            continue
+        if target_tokens and (_name_match_tokens(sib.name) & target_tokens):
+            portion_pools.append(sib.portions)
+
+    for pool in portion_pools:
+        for p_str in pool:
+            m = _PORTION_WEIGHT_RE.match(p_str)
+            if not m:
+                continue
+            p_qu = _extract_leading_quantity_unit(m.group(1))
+            if p_qu is None or p_qu[0] <= 0 or not _units_compatible(p_qu[1], portion_unit):
+                continue
+            unit_grams = float(m.group(2)) / p_qu[0]
+            if unit_grams > 0 and cand.serving_grams >= unit_grams * 2.0:
+                return round(unit_grams, 1)
+
+    default_g = _DEFAULT_BITE_UNIT_GRAMS.get(portion_unit)
+    if default_g is not None and cand.serving_grams >= default_g * 2.0:
+        return default_g
+    return None
 
 
 def _scale_candidate_nutrients(
@@ -904,10 +1058,18 @@ class OllamaDishAnalyzer:
                             barcode_servings=bc_servings,
                             has_user_text=has_user_text,
                         )
+                        effective_grams_per_unit = item.grams_per_unit
+                        if effective_grams_per_unit is None:
+                            effective_grams_per_unit = _infer_unit_grams_for_weight_only_serving(
+                                item,
+                                cand_match,
+                                resolved_mult=mult,
+                                grounded_candidates=grounded_candidates,
+                            )
                         item.nutrients = _scale_candidate_nutrients(
                             cand_match,
                             serving_multiplier=mult,
-                            grams_per_unit=item.grams_per_unit,
+                            grams_per_unit=effective_grams_per_unit,
                         )
                 else:
                     item.source = "ollama_estimate"

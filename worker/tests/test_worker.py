@@ -3074,3 +3074,158 @@ def test_process_single_entry_forwards_barcode_servings_and_scales_pizza(
     assert update["totals"]["calories"] == 825
     assert update["totals"]["protein_g"] == 37.5
     assert update["totals"]["sodium_mg"] == 1875
+
+
+def test_piece_unit_compatibility_and_weight_only_barcode_guard() -> None:
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+    from dishsense_worker.ollama_pipeline import (
+        _infer_multiplier_from_portion,
+        _resolve_grounded_serving_multiplier,
+    )
+
+    # 1. "about 5 pieces (90 g)" matches "15 nuggets" -> 3.0 servings (not 15.0)
+    assert _infer_multiplier_from_portion("15 nuggets", "about 5 pieces (90 g)") == 3.0
+    tyson_with_pieces = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="023700060259",
+        upc="23700060259",
+        name="Chicken Nuggets",
+        brand="Tyson",
+        serving_description="about 5 pieces (90 g)",
+        serving_grams=90.0,
+        nutrients_per_serving=NutrientValues(calories=210.0, protein_g=11.0, sodium_mg=450.0),
+    )
+    nugget_item_15 = AnalyzedFoodItem(
+        name="Chicken Nuggets (Tyson)",
+        restaurant=None,
+        portion_description="15 nuggets",
+        source="openfoodfacts",
+        source_ref="023700060259",
+        serving_multiplier=15.0,
+        grams_per_unit=None,
+        confidence=1.0,
+        nutrients=_req_nutrients(calories=3150.0),
+    )
+    nugget_item_none = nugget_item_15.model_copy(update={"serving_multiplier": None})
+    assert _resolve_grounded_serving_multiplier(nugget_item_15, tyson_with_pieces) == 3.0
+    assert _resolve_grounded_serving_multiplier(nugget_item_none, tyson_with_pieces) == 3.0
+
+    # 2. Weight-only barcode ("90g") with "15 nuggets" uses sibling USDA unit weight (16g)
+    #    or bite-sized fallback (18g) instead of 15 * 90g = 1,350g.
+    tyson_weight_only = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="023700060259",
+        upc="23700060259",
+        name="Chicken Nuggets",
+        brand="Tyson",
+        serving_description="90g",
+        serving_grams=90.0,
+        nutrients_per_serving=NutrientValues(
+            calories=210.0,
+            protein_g=11.0,
+            carbs_g=12.0,
+            fat_g=13.0,
+            sodium_mg=450.0,
+            fiber_g=1.0,
+            sugar_g=0.0,
+            net_carbs_g=11.0,
+            saturated_fat_g=3.0,
+            cholesterol_mg=40.0,
+        ),
+        per_100g=NutrientValues(
+            calories=233.3,
+            protein_g=12.2,
+            carbs_g=13.3,
+            fat_g=14.4,
+            sodium_mg=500.0,
+            fiber_g=1.1,
+            sugar_g=0.0,
+            net_carbs_g=12.2,
+            saturated_fat_g=3.3,
+            cholesterol_mg=44.4,
+        ),
+    )
+    usda_nugget = GroundedFoodCandidate(
+        source="usda_local",
+        source_ref="fdc:2706092",
+        name="Chicken nuggets, NFS",
+        serving_description="1 cup = 140 g",
+        serving_grams=140.0,
+        nutrients_per_serving=NutrientValues(calories=429.8),
+        portions=["1 cup = 140 g", "1 nugget = 16 g"],
+    )
+    protein_bar = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="888849004614",
+        name="Protein Bar",
+        serving_description="60g",
+        serving_grams=60.0,
+        nutrients_per_serving=NutrientValues(
+            calories=170.0,
+            protein_g=20.0,
+            carbs_g=23.0,
+            fiber_g=13.0,
+            fat_g=6.0,
+            sodium_mg=220.0,
+        ),
+        per_100g=NutrientValues(
+            calories=283.3,
+            protein_g=33.3,
+            carbs_g=38.3,
+            fiber_g=21.7,
+            fat_g=10.0,
+            sodium_mg=366.7,
+        ),
+    )
+
+    nugget_resp = MealAnalysisResponse(
+        items=[nugget_item_15],
+        needs_clarification=False,
+        clarifications=[],
+        extracted_water_ml=None,
+        notes=None,
+    ).model_dump_json()
+    bar_resp = MealAnalysisResponse(
+        items=[
+            AnalyzedFoodItem(
+                name="Protein Bar",
+                restaurant=None,
+                portion_description="2 bars",
+                source="openfoodfacts",
+                source_ref="888849004614",
+                serving_multiplier=2.0,
+                grams_per_unit=None,
+                confidence=1.0,
+                nutrients=_req_nutrients(calories=340.0),
+            )
+        ],
+        needs_clarification=False,
+        clarifications=[],
+        extracted_water_ml=None,
+        notes=None,
+    ).model_dump_json()
+    responses = [nugget_resp, nugget_resp, bar_resp]
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"message": {"content": responses.pop(0)}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        with_sibling = analyzer.analyze_meal(
+            description="15 nuggets",
+            grounded_candidates=[tyson_weight_only, usda_nugget],
+        )
+        without_sibling = analyzer.analyze_meal(
+            description="15 nuggets",
+            grounded_candidates=[tyson_weight_only],
+        )
+        two_bars = analyzer.analyze_meal(
+            description="2 bars",
+            grounded_candidates=[protein_bar],
+        )
+
+    assert with_sibling.items[0].nutrients.calories == 559.9
+    assert with_sibling.items[0].nutrients.sodium_mg == 1200.0
+    assert without_sibling.items[0].nutrients.calories == 629.9
+    assert without_sibling.items[0].nutrients.sodium_mg == 1350.0
+    assert two_bars.items[0].nutrients.calories == 340.0
