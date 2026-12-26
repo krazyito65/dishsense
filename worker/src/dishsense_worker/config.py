@@ -52,11 +52,24 @@ class WorkerConfig:
     delete_audio_after_transcribe: bool = True
     cache_db_path: str = "./cache/nutrition_cache.sqlite"
     usda_local_db_path: str = "./cache/usda.db"
+    tavily_api_key: str | None = None
+    brave_search_api_key: str | None = None
+    searxng_base_url: str | None = None
     ignore_game_guard: bool = False
 
     @property
     def effective_vision_model(self) -> str:
         return self.ollama_vision_model or self.ollama_model
+
+    @property
+    def web_search_provider(self) -> str | None:
+        if self.tavily_api_key:
+            return "tavily"
+        if self.brave_search_api_key:
+            return "brave"
+        if self.searxng_base_url:
+            return "searxng"
+        return None
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> WorkerConfig:
@@ -73,6 +86,9 @@ class WorkerConfig:
 
         usda_raw = os.getenv("USDA_API_KEY", "").strip()
         vision_raw = os.getenv("OLLAMA_VISION_MODEL", "").strip()
+        tavily_raw = os.getenv("TAVILY_API_KEY", "").strip()
+        brave_raw = os.getenv("BRAVE_SEARCH_API_KEY", "").strip()
+        searxng_raw = os.getenv("SEARXNG_BASE_URL", "").strip().rstrip("/")
         return cls(
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/"),
             ollama_model=os.getenv("OLLAMA_MODEL", "gemma3:12b").strip() or "gemma3:12b",
@@ -94,4 +110,7 @@ class WorkerConfig:
             cache_db_path=os.getenv("CACHE_DB_PATH", "./cache/nutrition_cache.sqlite"),
             usda_local_db_path=os.getenv("USDA_LOCAL_DB_PATH", "./cache/usda.db").strip()
             or "./cache/usda.db",
+            tavily_api_key=tavily_raw or None,
+            brave_search_api_key=brave_raw or None,
+            searxng_base_url=searxng_raw or None,
         )

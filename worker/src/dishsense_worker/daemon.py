@@ -34,6 +34,11 @@ from .receipt_parser import parse_meal_text
 from .time_utils import utc_now_iso
 from .transcriber import transcribe_audio_file
 from .usda_local import search_local_usda
+from .web_grounding import (
+    WebMenuContext,
+    format_web_menu_snippets,
+    search_restaurant_web_context,
+)
 
 logger = logging.getLogger("dishsense_worker")
 AUDIT_LOG_RETENTION_DAYS = 90
@@ -316,6 +321,36 @@ def process_single_entry(
                 add_grounded(b_hits, cap=4 - branded_added)
                 branded_added += len(grounded) - before
 
+        # 4b. Optional PII-safe restaurant menu web lookup when no custom/branded match exists
+        web_ctx: WebMenuContext | None = None
+        web_snippets: list[str] = []
+        has_exact_brand_or_custom = any(
+            c.source == "custom"
+            or (
+                c.source in {"openfoodfacts", "usda"}
+                and brand_matches_user_input(c, prompt_description, effective_restaurant)
+            )
+            for c in grounded
+        )
+        if (
+            config.web_search_provider is not None
+            and effective_restaurant
+            and effective_restaurant.strip()
+            and not barcode_codes
+            and not has_exact_brand_or_custom
+        ):
+            web_dishes = explicit_dishes if len(explicit_dishes) >= 2 else dish_queries[:2]
+            web_ctx = search_restaurant_web_context(
+                restaurant=effective_restaurant,
+                dishes=web_dishes,
+                tavily_api_key=config.tavily_api_key,
+                brave_search_api_key=config.brave_search_api_key,
+                searxng_base_url=config.searxng_base_url,
+                cache=cache,
+            )
+            if web_ctx is not None:
+                web_snippets = format_web_menu_snippets(web_ctx)
+
         # 5. Ollama vision + whole-dish structured analysis (always keep_alive=0 to free VRAM)
         pass2_images: list[Path] | None = (
             None
@@ -331,6 +366,7 @@ def process_single_entry(
             grounded_candidates=grounded or None,
             scanned_barcodes=scanned_barcodes or None,
             explicit_dishes=explicit_dishes if len(explicit_dishes) >= 2 else None,
+            web_menu_context=web_snippets or None,
             is_receipt=parsed_text.is_receipt,
             visual_observations=visual_observations,
             keep_alive=0,
@@ -354,6 +390,9 @@ def process_single_entry(
                 "photoCount": len(photo_paths_remote),
                 "barcodeCount": len(barcode_codes),
                 "dishQueries": dish_queries,
+                "webSearchProvider": web_ctx.provider if web_ctx is not None else None,
+                "webSearchQuery": web_ctx.query if web_ctx is not None else None,
+                "webSearchResultCount": len(web_ctx.snippets) if web_ctx is not None else 0,
                 "groundedSources": [
                     {
                         "source": c.source,
