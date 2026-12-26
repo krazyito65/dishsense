@@ -279,16 +279,21 @@ _IGNORED_MEASURE_UNITS = frozenset(
 )
 
 _SIZE_PREFIX = r"(?:(?:whole|full|entire|small|medium|large|regular|mini)\s+)?"
+_FRACTION_LEAD = r"(?:(?:the\s+)?(?:other|remaining|second|first)\s+|a\s+)?"
 _WORD_FRACTION_HALF_RE = re.compile(
-    rf"^\s*(?:a\s+)?half(?:\s+(?:of\s+)?(?:a|the|an))?\s+{_SIZE_PREFIX}([a-z]+)",
+    rf"^\s*{_FRACTION_LEAD}half(?:\s+of)?(?:\s+(?:a|the|an))?\s+{_SIZE_PREFIX}([a-z]+)",
     re.IGNORECASE,
 )
 _WORD_FRACTION_QUARTER_RE = re.compile(
-    rf"^\s*(?:a\s+)?(?:one\s+)?quarter(?:\s+(?:of\s+)?(?:a|the|an))?\s+{_SIZE_PREFIX}([a-z]+)",
+    rf"^\s*{_FRACTION_LEAD}(?:one\s+)?quarter(?:\s+of)?(?:\s+(?:a|the|an))?\s+{_SIZE_PREFIX}([a-z]+)",
     re.IGNORECASE,
 )
 _WORD_FRACTION_THIRD_RE = re.compile(
-    rf"^\s*(?:a\s+)?(?:one\s+)?third(?:\s+(?:of\s+)?(?:a|the|an))?\s+{_SIZE_PREFIX}([a-z]+)",
+    rf"^\s*{_FRACTION_LEAD}(?:one\s+)?third(?:\s+of)?(?:\s+(?:a|the|an))?\s+{_SIZE_PREFIX}([a-z]+)",
+    re.IGNORECASE,
+)
+_SALTY_COCKTAIL_RE = re.compile(
+    r"\b(?:bloody\s+mary|michelada|chelada|margarita|dirty\s+martini|clamato)\b",
     re.IGNORECASE,
 )
 _WORD_WHOLE_RE = re.compile(
@@ -512,13 +517,16 @@ def _resolve_grounded_serving_multiplier(
     has_user_text: bool = True,
 ) -> float:
     """Resolve serving multiplier against fractional/multi-unit references & barcode servings."""
-    cand_qu = _extract_leading_quantity_unit(cand.serving_description)
-    portion_qu = _extract_leading_quantity_unit(item.portion_description)
-    has_bc_override = (
+    del has_user_text  # Explicit non-default barcode servings always win deterministically.
+    if (
         barcode_servings is not None
         and barcode_servings > 0
-        and not has_user_text
-    )
+        and abs(barcode_servings - 1.0) > 0.01
+    ):
+        return min(50.0, max(0.1, round(float(barcode_servings), 4)))
+
+    cand_qu = _extract_leading_quantity_unit(cand.serving_description)
+    portion_qu = _extract_leading_quantity_unit(item.portion_description)
 
     if (
         cand_qu is not None
@@ -528,33 +536,13 @@ def _resolve_grounded_serving_multiplier(
         and abs(cand_qu[0] - 1.0) > 1e-6
     ):
         unit_ratio = min(50.0, max(0.1, round(portion_qu[0] / cand_qu[0], 4)))
-        if item.serving_multiplier is None:
-            if has_bc_override and abs(unit_ratio - 1.0) <= 0.05:
-                assert barcode_servings is not None
-                return min(50.0, max(0.1, round(barcode_servings, 4)))
-            return unit_ratio
-        if (
-            abs(item.serving_multiplier - portion_qu[0]) <= max(0.05, 0.05 * portion_qu[0])
-            and abs(item.serving_multiplier - unit_ratio) > 0.05
-        ):
-            if has_bc_override and abs(unit_ratio - 1.0) <= 0.05:
-                assert barcode_servings is not None
-                return min(50.0, max(0.1, round(barcode_servings, 4)))
+        if item.serving_multiplier is None or abs(item.serving_multiplier - unit_ratio) > 0.05:
             return unit_ratio
 
     inferred = _infer_multiplier_from_portion(
         item.portion_description,
         reference_serving=cand.serving_description,
     )
-    if (
-        has_bc_override
-        and barcode_servings is not None
-        and abs(barcode_servings - 1.0) > 0.01
-        and (item.serving_multiplier is None or abs(item.serving_multiplier - 1.0) <= 0.05)
-        and abs(inferred - 1.0) <= 0.05
-    ):
-        return min(50.0, max(0.1, round(barcode_servings, 4)))
-
     if item.serving_multiplier is not None:
         return float(item.serving_multiplier)
 
@@ -1151,6 +1139,14 @@ class OllamaDishAnalyzer:
                     scaled_na = round(n.sodium_mg / 10.0, 1)
                     if 50.0 <= scaled_na <= 3500.0:
                         n.sodium_mg = scaled_na
+                # Guard against hallucinated sodium on beer/wine/spirits (e.g. 450 mg pint).
+                if (
+                    alcoholic
+                    and item.source == "ollama_estimate"
+                    and n.sodium_mg > 100.0
+                    and not _SALTY_COCKTAIL_RE.search(item.name)
+                ):
+                    n.sodium_mg = 20.0
                 cleaned_items.append(item)
             parsed.items = cleaned_items
             # Guard against LLM misreading 3-decimal serving sizes (e.g. '499.792 g' -> 499792 mL).

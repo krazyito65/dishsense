@@ -32,6 +32,33 @@ _STOP_WORDS = frozenset(
         "large",
         "medium",
         "small",
+        "other",
+        "of",
+        "rest",
+        "remaining",
+        "piece",
+        "pieces",
+        "order",
+        "serving",
+        "servings",
+        "box",
+        "pack",
+        "bag",
+        "bottle",
+        "can",
+        "cup",
+        "cups",
+        "pint",
+        "pints",
+        "oz",
+        "lb",
+        "no",
+        "without",
+        "in",
+        "on",
+        "at",
+        "to",
+        "my",
     }
 )
 _COMPONENT_KEYWORDS = (
@@ -166,9 +193,17 @@ def search_local_usda(
 
     try:
         rows: list[tuple[object, ...]] = []
-        search_tokens = list(tokens)
         fetch_limit = max(limit * 10, 25)
-        while search_tokens:
+        candidate_token_lists: list[list[str]] = [list(tokens)]
+        if len(tokens) > 2:
+            # Left-drop first to keep English head nouns (e.g. 'stuffed crust pizza').
+            for start in range(1, len(tokens) - 1):
+                candidate_token_lists.append(tokens[start:])
+            # Then right-drop as fallback when trailing modifiers fail to match.
+            for end in range(len(tokens) - 1, 1, -1):
+                candidate_token_lists.append(tokens[:end])
+
+        for search_tokens in candidate_token_lists:
             exact_expr = " ".join(f'"{tok}"' for tok in search_tokens)
             prefix_expr = " ".join(f'"{tok}"*' for tok in search_tokens)
             try:
@@ -177,9 +212,8 @@ def search_local_usda(
                     rows = conn.execute(sql, (prefix_expr, fetch_limit)).fetchall()
             except sqlite3.Error:
                 return []
-            if rows or len(search_tokens) <= 2:
+            if rows:
                 break
-            search_tokens.pop()
 
         query_token_set = set(tokens)
         is_single_token = len(tokens) == 1

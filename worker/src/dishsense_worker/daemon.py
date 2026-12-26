@@ -262,7 +262,13 @@ def process_single_entry(
                 cf_queries = [""]
             for q in cf_queries:
                 cf_hits.extend(
-                    match_custom_foods(q, barcode_codes, custom_foods, limit=4)
+                    match_custom_foods(
+                        q,
+                        barcode_codes,
+                        custom_foods,
+                        restaurant=effective_restaurant,
+                        limit=4,
+                    )
                 )
             add_grounded(cf_hits, cap=4)
 
@@ -339,7 +345,12 @@ def process_single_entry(
             and not barcode_codes
             and not has_exact_brand_or_custom
         ):
-            web_dishes = explicit_dishes if len(explicit_dishes) >= 2 else dish_queries[:2]
+            if len(explicit_dishes) >= 2:
+                web_dishes = explicit_dishes[:3]
+            elif prompt_description.strip() and len(prompt_description.splitlines()) == 1:
+                web_dishes = [prompt_description.strip()]
+            else:
+                web_dishes = dish_queries[:3]
             web_ctx = search_restaurant_web_context(
                 restaurant=effective_restaurant,
                 dishes=web_dishes,

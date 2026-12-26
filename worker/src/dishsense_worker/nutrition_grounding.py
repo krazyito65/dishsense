@@ -281,7 +281,7 @@ def _extract_off_nutrients(
 def _normalize_serving_text(text: str) -> str:
     """Round 3+ decimal numbers so LLMs don't mistake '499.792 g' for European '499,792 g'."""
     return re.sub(
-        r"\b(\d+\.\d{3,})\b",
+        r"(?<!\d)(\d+\.\d{3,})(?!\d)",
         lambda m: f"{round(float(m.group(1)), 1):.1f}",
         text,
     )
@@ -1105,18 +1105,42 @@ def brand_matches_user_input(
     return len(brand_tokens) >= 2 and brand_tokens.issubset(user_tokens)
 
 
+_GENERIC_CONTAINER_WORDS = frozenset(
+    {
+        "sandwich",
+        "meal",
+        "food",
+        "order",
+        "item",
+        "combo",
+        "plate",
+        "dish",
+        "entree",
+        "lunch",
+        "dinner",
+        "breakfast",
+        "snack",
+        "serving",
+        "one",
+        "two",
+        "three",
+    }
+)
+
+
 def match_custom_foods(
     query: str,
     barcodes: list[str],
     custom_foods: list[dict[str, Any]],
     *,
+    restaurant: str | None = None,
     limit: int = 4,
 ) -> list[GroundedFoodCandidate]:
     """Match user's saved custom foods (exact normalized barcode first, then word overlap)."""
     if not custom_foods:
         return []
     target_upcs = {u for b in barcodes if (u := normalize_upc(b)) is not None}
-    query_tokens = _word_tokens(query)
+    query_tokens = _word_tokens(f"{query} {restaurant or ''}")
 
     scored: list[tuple[int, int, GroundedFoodCandidate]] = []
     for cf in custom_foods:
@@ -1124,10 +1148,13 @@ def match_custom_foods(
         if not name:
             continue
         brand = str(cf.get("brand")).strip() if cf.get("brand") else None
+        serving_desc = str(cf.get("servingDescription") or "1 serving")
         raw_bc = str(cf.get("barcode") or "").strip()
         cf_upc = normalize_upc(raw_bc) if raw_bc else None
         name_tokens = _word_tokens(name)
-        combined_tokens = _word_tokens(f"{name} {brand or ''}")
+        brand_tokens = {t for t in _word_tokens(brand or "") if t not in _BRAND_STOP_WORDS}
+        desc_tokens = _word_tokens(f"{name} {serving_desc}")
+        combined_tokens = _word_tokens(f"{name} {brand or ''} {serving_desc}")
 
         priority = 0
         if cf_upc and cf_upc in target_upcs:
@@ -1136,6 +1163,11 @@ def match_custom_foods(
             priority = 2
         elif query_tokens and query_tokens.issubset(combined_tokens):
             priority = 1
+        elif brand_tokens and brand_tokens.issubset(query_tokens):
+            non_brand_query = query_tokens - brand_tokens - _GENERIC_CONTAINER_WORDS
+            overlap = non_brand_query & desc_tokens
+            if len(overlap) >= 2 or (len(overlap) == 1 and len(next(iter(overlap))) >= 4):
+                priority = 1
         if priority == 0:
             continue
 
@@ -1161,7 +1193,7 @@ def match_custom_foods(
             name=name,
             brand=brand,
             upc=cf_upc,
-            serving_description=str(cf.get("servingDescription") or "1 serving"),
+            serving_description=serving_desc,
             serving_grams=serving_grams,
             nutrients_per_serving=nutrients,
             updated=_format_updated_date(cf.get("updatedAtUtc")),

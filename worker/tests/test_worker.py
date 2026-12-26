@@ -3674,3 +3674,285 @@ def test_ollama_pipeline_preserves_named_beer_calories() -> None:
 
     assert len(res.items) == 1
     assert res.items[0].nutrients.calories == 228.0
+
+
+def test_explicit_barcode_servings_and_other_half_override_llm_multiplier() -> None:
+    from dishsense_worker.nutrition_grounding import GroundedFoodCandidate, NutrientValues
+    from dishsense_worker.ollama_pipeline import (
+        _extract_leading_quantity_unit,
+        _resolve_grounded_serving_multiplier,
+    )
+
+    assert _extract_leading_quantity_unit("Other half of pizza") == (0.5, "pizza")
+    assert _extract_leading_quantity_unit("remaining half of a pizza") == (0.5, "pizza")
+
+    digiorno = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="071921293949",
+        name="Pepperoni Cheese Stuffed Crust",
+        brand="DiGiorno",
+        serving_description="0.2 pizza plus hot honey packet (130 g)",
+        serving_grams=130.0,
+        nutrients_per_serving=NutrientValues(calories=330.0, protein_g=15.0, sodium_mg=750.0),
+    )
+    item_bad_math = AnalyzedFoodItem(
+        name="Pepperoni Cheese Stuffed Crust",
+        restaurant="DiGiorno",
+        portion_description="half pizza with hot honey packet",
+        source="openfoodfacts",
+        source_ref="071921293949",
+        serving_multiplier=2.0,
+        confidence=0.95,
+        nutrients=_req_nutrients(calories=660.0, protein_g=30.0, sodium_mg=1500.0),
+    )
+    # Even when barcode.servings is 1.0, compatible unit_ratio (0.5 / 0.2 = 2.5) overrides 2.0.
+    assert (
+        _resolve_grounded_serving_multiplier(
+            item_bad_math,
+            digiorno,
+            barcode_servings=1.0,
+            has_user_text=True,
+        )
+        == 2.5
+    )
+
+    # Explicit non-default barcode.servings wins even with non-empty user text.
+    item_other_half = item_bad_math.model_copy(
+        update={"portion_description": "1 serving", "serving_multiplier": 1.0}
+    )
+    assert (
+        _resolve_grounded_serving_multiplier(
+            item_other_half,
+            digiorno,
+            barcode_servings=2.5,
+            has_user_text=True,
+        )
+        == 2.5
+    )
+
+    nuggets = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="023700060259",
+        name="Chicken Nuggets",
+        brand="Tyson",
+        serving_description="90g",
+        serving_grams=90.0,
+        nutrients_per_serving=NutrientValues(calories=210.0, protein_g=11.0, sodium_mg=450.0),
+    )
+    item_nuggets = AnalyzedFoodItem(
+        name="Chicken Nuggets",
+        restaurant="Tyson",
+        portion_description="15 nuggets",
+        source="openfoodfacts",
+        source_ref="023700060259",
+        serving_multiplier=15.0,
+        confidence=0.95,
+        nutrients=_req_nutrients(calories=3150.0, protein_g=165.0, sodium_mg=6750.0),
+    )
+    assert (
+        _resolve_grounded_serving_multiplier(
+            item_nuggets,
+            nuggets,
+            barcode_servings=3.0,
+            has_user_text=True,
+        )
+        == 3.0
+    )
+
+
+def test_receipt_parser_preserves_parentheses_and_street_tacos() -> None:
+    from dishsense_worker.receipt_parser import _split_natural_queries, parse_meal_text
+    from dishsense_worker.web_grounding import build_restaurant_web_query
+
+    raw = (
+        "2 Bistec street tacos (double corn tortillas, no cheese)\n"
+        "3 Al Pastor street tacos (double corn tortillas, no cheese)\n"
+        "32 oz Lime Agua Fresca"
+    )
+    queries = _split_natural_queries(raw)
+    assert len(queries) == 3
+    assert all(q.count("(") == q.count(")") for q in queries)
+    assert all(not q.lower().startswith("no cheese") for q in queries)
+    assert "double corn tortillas, no cheese" in queries[0]
+
+    parsed = parse_meal_text("4695 State Highway 121\nCalles de Mexico\nSubtotal $10.00")
+    assert parsed.is_receipt is True
+
+    web_q = build_restaurant_web_query(
+        "Calles de Mexico, Lewisville TX",
+        list(queries),
+    )
+    assert web_q is not None
+    assert "Bistec street tacos" in web_q
+    assert "Al Pastor street tacos" in web_q
+    assert "4695" not in (
+        build_restaurant_web_query("123 Main Street Dallas", ["tacos"]) or ""
+    )
+
+
+def test_usda_local_left_drop_backoff_skips_other_of_yogurt() -> None:
+    import importlib.util
+
+    from dishsense_worker.usda_local import search_local_usda
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "build_usda_db.py"
+    spec = importlib.util.spec_from_file_location("build_usda_db", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    fndds_zip = tmp_path_helper_make_zip(
+        Path(__file__).resolve().parent,
+        {
+            "nutrient.csv": "id,nutrient_nbr,unit_name\n1008,208,KCAL\n1003,203,G\n",
+            "food.csv": (
+                "fdc_id,data_type,description,food_category_id\n"
+                "501,survey_fndds_food,Pizza pepperoni stuffed crust,1\n"
+                "502,survey_fndds_food,Yogurt other of milk,1\n"
+            ),
+            "food_nutrient.csv": (
+                "fdc_id,nutrient_id,amount\n"
+                "501,1008,270\n501,1003,12\n"
+                "502,1008,60\n502,1003,5\n"
+            ),
+            "food_portion.csv": (
+                "fdc_id,amount,measure_unit_id,portion_description,modifier,gram_weight\n"
+                "501,1,9999,1 slice,,120\n"
+            ),
+        },
+    )
+    try:
+        out_db = fndds_zip.with_name("_tmp_usda_backoff_test.db")
+        mod.build_usda_sqlite({"fndds": fndds_zip}, out_db)
+        hits = search_local_usda(
+            "Other half of DiGiorno pepperoni stuffed crust pizza",
+            out_db,
+            limit=5,
+        )
+        assert hits
+        assert hits[0].name == "Pizza pepperoni stuffed crust"
+        assert all("Yogurt" not in h.name for h in hits)
+    finally:
+        fndds_zip.unlink(missing_ok=True)
+        out_db_path = fndds_zip.with_name("_tmp_usda_backoff_test.db")
+        out_db_path.unlink(missing_ok=True)
+
+
+def tmp_path_helper_make_zip(base_dir: Path, files: dict[str, str]) -> Path:
+    import io
+    import zipfile
+
+    zip_path = base_dir / "_tmp_usda_backoff_test.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for name, content in files.items():
+            zf.writestr(name, io.BytesIO(content.encode("utf-8")).getvalue())
+    return zip_path
+
+
+def test_ollama_pipeline_clamps_beer_sodium_and_preserves_bloody_mary() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Pint of Blue Moon",
+                    restaurant="Rowdy Cowboy",
+                    portion_description="1 pint",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.8,
+                    nutrients=_req_nutrients(
+                        calories=200.0,
+                        protein_g=2.0,
+                        carbs_g=14.0,
+                        fat_g=0.0,
+                        sodium_mg=450.0,
+                    ),
+                ),
+                AnalyzedFoodItem(
+                    name="Bloody Mary",
+                    restaurant="Rowdy Cowboy",
+                    portion_description="1 cocktail",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.8,
+                    nutrients=_req_nutrients(
+                        calories=140.0,
+                        protein_g=1.0,
+                        carbs_g=10.0,
+                        fat_g=0.0,
+                        sodium_mg=650.0,
+                    ),
+                ),
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=None,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(description="Blue Moon and Bloody Mary")
+
+    assert res.items[0].nutrients.sodium_mg == 20.0
+    assert res.items[1].nutrients.sodium_mg == 650.0
+
+
+def test_web_query_retains_three_dishes_and_double_chicken_modifier() -> None:
+    from dishsense_worker.web_grounding import build_restaurant_web_query
+
+    q_three = build_restaurant_web_query(
+        "Salt + Sesame / Main St. Social",
+        [
+            "Korean Fried Chicken Caesar Sandwich",
+            "Sriracha Kettle Chips",
+            "Berry Limeade",
+        ],
+    )
+    assert q_three is not None
+    assert "Berry Limeade" in q_three
+
+    q_single = build_restaurant_web_query(
+        "Chipotle Mexican Grill",
+        ["Burrito bowl, white rice, black beans, pico, sour cream, corn, double chicken"],
+    )
+    assert q_single is not None
+    assert "double chicken" in q_single
+
+
+def test_serving_text_normalization_and_custom_food_brand_serving_match() -> None:
+    from dishsense_worker.nutrition_grounding import (
+        _normalize_serving_text,
+        match_custom_foods,
+    )
+
+    assert _normalize_serving_text("56.00000000000001g") == "56.0g"
+    assert _normalize_serving_text("499.792 g") == "499.8 g"
+
+    custom_foods = [
+        {
+            "id": "cf-unwich",
+            "name": "#9 Italian Night Club Unwich",
+            "brand": "Jimmy John's",
+            "servingDescription": "1 Unwich (lettuce wrap)",
+            "nutrients": {"calories": 580, "protein_g": 35, "sodium_mg": 2140},
+        }
+    ]
+    hits = match_custom_foods(
+        "1 lettuce wrap sandwich",
+        [],
+        custom_foods,
+        restaurant="Jimmy John's",
+    )
+    assert len(hits) == 1
+    assert hits[0].source_ref == "cf-unwich"
+
+    # Unrelated sandwich at the same restaurant must NOT match.
+    miss = match_custom_foods(
+        "turkey sub",
+        [],
+        custom_foods,
+        restaurant="Jimmy John's",
+    )
+    assert miss == []

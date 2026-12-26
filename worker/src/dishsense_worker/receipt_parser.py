@@ -28,7 +28,8 @@ _TOTALS_CUTOFF_RE = re.compile(
 _STREET_ADDR_RE = re.compile(
     r"\b\d{1,6}\s+[a-z0-9.\s]{2,35}\b"
     r"(?:st|street|ave|avenue|blvd|boulevard|rd|road|dr|drive|ln|lane|hwy|highway|"
-    r"pkwy|parkway|way|ct|court|pl|place|suite|ste)\b",
+    r"pkwy|parkway|way|ct|court|pl|place|suite|ste)\b"
+    r"(?!\s+(?:tacos?|food|corn|style|cart|vendor|elote|noodles?|ramen|skewers?)\b)",
     re.IGNORECASE,
 )
 _CITY_STATE_ZIP_RE = re.compile(r"\b[A-Za-z .'-]+,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?\b")
@@ -308,13 +309,32 @@ def _split_natural_queries(raw_text: str) -> tuple[str, ...]:
     cleaned = raw_text.strip()
     if not cleaned:
         return ()
-    parts = re.split(r"(?:\r?\n|[,;]+|\s+\band\b\s+|\s+\bwith\b\s+)", cleaned, flags=re.IGNORECASE)
+    parens: list[str] = []
+
+    def _stash_paren(match: re.Match[str]) -> str:
+        idx = len(parens)
+        parens.append(match.group(0))
+        return f"\x00P{idx}\x00"
+
+    masked = re.sub(r"\([^()]*\)", _stash_paren, cleaned)
+    parts = re.split(r"(?:\r?\n|[,;]+|\s+\band\b\s+|\s+\bwith\b\s+)", masked, flags=re.IGNORECASE)
     queries: list[str] = []
     seen: set[str] = set()
     has_contained_dish = False
     for part in parts:
-        q = part.strip(" .,-")
+        restored = re.sub(
+            r"\x00P(\d+)\x00",
+            lambda m: parens[int(m.group(1))],
+            part,
+        )
+        q = restored.strip(" .,-")
         if len(q) < 2:
+            continue
+        if queries and re.match(
+            r"^(?:no|without|hold|extra|light|easy|add)\s+",
+            q,
+            re.IGNORECASE,
+        ):
             continue
         if queries and has_contained_dish and _is_minor_topping_fragment(q):
             continue

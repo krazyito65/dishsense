@@ -20,7 +20,8 @@ _PRICE_RE = re.compile(r"\$\s*\d+(?:\.\d{2})?")
 _STREET_ADDR_RE = re.compile(
     r"\b\d{1,6}\s+[a-z0-9.\s]{2,35}\b"
     r"(?:st|street|ave|avenue|blvd|boulevard|rd|road|dr|drive|ln|lane|hwy|highway|"
-    r"pkwy|parkway|way|ct|court|pl|place|suite|ste)\b",
+    r"pkwy|parkway|way|ct|court|pl|place|suite|ste)\b"
+    r"(?!\s+(?:tacos?|food|corn|style|cart|vendor|elote|noodles?|ramen|skewers?)\b)",
     re.IGNORECASE,
 )
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -67,11 +68,11 @@ def build_restaurant_web_query(restaurant: str, dishes: list[str]) -> str | None
         return None
     parts: list[str] = [clean_rest]
     total_len = len(clean_rest)
-    for dish in dishes[:2]:
+    for dish in dishes[:3]:
         clean_dish = _strip_pii(dish)
         if not clean_dish or clean_dish.lower() == clean_rest.lower():
             continue
-        remaining = 120 - total_len
+        remaining = 150 - total_len
         if remaining <= 4:
             break
         trimmed = clean_dish if len(clean_dish) <= remaining else clean_dish[:remaining].rstrip()
