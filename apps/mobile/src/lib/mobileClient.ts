@@ -190,6 +190,7 @@ async function recordMobileAuditLog(params: {
 
 export async function submitMobileMealEntry(params: {
   text: string;
+  dishes?: string[];
   restaurant?: string;
   mealSlot: FoodEntry["mealSlot"];
   barcodes: FoodEntry["rawInput"]["barcodes"];
@@ -203,6 +204,7 @@ export async function submitMobileMealEntry(params: {
     return buildQueuedMealPayload({
       id,
       text: params.text,
+      dishes: params.dishes,
       restaurant: params.restaurant,
       mealSlot: params.mealSlot,
       barcodes: params.barcodes,
@@ -240,6 +242,7 @@ export async function submitMobileMealEntry(params: {
   const baseEntry = buildQueuedMealPayload({
     id,
     text: params.text,
+    dishes: params.dishes,
     restaurant: params.restaurant,
     mealSlot: params.mealSlot,
     barcodes: params.barcodes,

@@ -1,5 +1,10 @@
-import { MAX_PHOTOS_PER_ENTRY, type MealSlot } from "@dishsense/shared";
-import { Barcode, Camera, Maximize2, Mic, Store, X, Zap } from "lucide-react";
+import {
+  MAX_DISHES_PER_ENTRY,
+  MAX_PHOTOS_PER_ENTRY,
+  normalizeMealDishes,
+  type MealSlot,
+} from "@dishsense/shared";
+import { Barcode, Camera, Maximize2, Mic, Plus, Store, X, Zap } from "lucide-react";
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { queueMealEntry } from "../lib/dataClient.js";
 import { PhotoLightbox } from "./PhotoLightbox.js";
@@ -38,13 +43,13 @@ export function LogFoodDrawer({
   onSaved,
 }: LogFoodDrawerProps) {
   const [mealSlot, setMealSlot] = useState<MealSlot>(initialSlot);
-  const [mealText, setMealText] = useState("");
+  const [dishes, setDishes] = useState<string[]>([""]);
+  const [activeDishIndex, setActiveDishIndex] = useState(0);
   const [restaurant, setRestaurant] = useState("");
   const [barcodeInput, setBarcodeInput] = useState("");
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
   const [photoPreviewUrls, setPhotoPreviewUrls] = useState<string[]>([]);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const [showRestaurant, setShowRestaurant] = useState(false);
   const [showBarcode, setShowBarcode] = useState(false);
   const [analyzeNow, setAnalyzeNow] = useState(false);
   const [listening, setListening] = useState(false);
@@ -95,7 +100,12 @@ export function LogFoodDrawer({
     recognition.onresult = (event) => {
       const text = event.results[0]?.[0]?.transcript ?? "";
       if (text) {
-        setMealText((prev) => (prev ? `${prev} ${text}` : text));
+        setDishes((prev) => {
+          const targetIdx = Math.min(activeDishIndex, Math.max(0, prev.length - 1));
+          return prev.map((curr, idx) =>
+            idx === targetIdx ? (curr ? `${curr} ${text}` : text) : curr,
+          );
+        });
       }
     };
     recognition.onend = () => setListening(false);
@@ -106,8 +116,9 @@ export function LogFoodDrawer({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!mealText.trim() && !barcodeInput.trim() && photoFiles.length === 0) {
-      setError("Add a short description, photo, or barcode to save this meal.");
+    const { text, dishes: structuredDishes } = normalizeMealDishes(dishes);
+    if (!text && !barcodeInput.trim() && photoFiles.length === 0) {
+      setError("Add a dish description, photo, or barcode to save this meal.");
       return;
     }
     setBusy(true);
@@ -119,19 +130,20 @@ export function LogFoodDrawer({
         .filter(Boolean)
         .map((code) => ({ code, servings: 1 }));
       await queueMealEntry({
-        text: mealText.trim(),
+        text,
+        dishes: structuredDishes,
         restaurant: restaurant.trim() || undefined,
         mealSlot,
         barcodes,
         photoFiles,
         forceProcess: canForceProcess && analyzeNow,
       });
-      setMealText("");
+      setDishes([""]);
+      setActiveDishIndex(0);
       setRestaurant("");
       setBarcodeInput("");
       setPhotoFiles([]);
       setLightboxIndex(null);
-      setShowRestaurant(false);
       setShowBarcode(false);
       setAnalyzeNow(false);
       await onSaved();
@@ -195,14 +207,33 @@ export function LogFoodDrawer({
           </div>
         </div>
 
-        {/* Main Natural-Language Input */}
+        {/* Always-Visible Restaurant / Brand Input */}
         <div>
-          <div className="mb-2 flex items-center justify-between">
+          <label
+            htmlFor="meal-restaurant"
+            className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-stone-500 dark:text-stone-400"
+          >
+            <Store className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
+            Restaurant or brand (optional)
+          </label>
+          <input
+            id="meal-restaurant"
+            type="text"
+            value={restaurant}
+            onChange={(e) => setRestaurant(e.target.value)}
+            placeholder="e.g., Thai in Town, Chipotle, Tyson"
+            className="w-full rounded-xl border border-stone-200 bg-[#FAF8F5] px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/15 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100 dark:placeholder:text-stone-500 dark:focus:bg-stone-900"
+          />
+        </div>
+
+        {/* Repeatable Dish Inputs */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
             <label
-              htmlFor="meal-description"
+              htmlFor="meal-dish-0"
               className="text-xs font-medium text-stone-500 dark:text-stone-400"
             >
-              What did you eat?
+              {dishes.length > 1 ? "Dishes" : "What did you eat?"}
             </label>
             <button
               type="button"
@@ -217,15 +248,67 @@ export function LogFoodDrawer({
               {listening ? "Listening..." : "Speak"}
             </button>
           </div>
-          <textarea
-            id="meal-description"
-            rows={4}
-            autoFocus
-            value={mealText}
-            onChange={(e) => setMealText(e.target.value)}
-            placeholder='Example: "Orange chicken and half super greens from Panda Express, with 20 oz water"'
-            className="w-full resize-none rounded-2xl border border-stone-200 bg-[#FAF8F5] px-4 py-3 text-sm leading-relaxed text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/15 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100 dark:placeholder:text-stone-500 dark:focus:bg-stone-900"
-          />
+
+          <div className="space-y-2.5">
+            {dishes.map((dish, idx) => (
+              <div key={idx} className="space-y-1">
+                {dishes.length > 1 && (
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-[11px] font-semibold text-stone-500 dark:text-stone-400">
+                      Dish {idx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDishes((prev) => prev.filter((_, i) => i !== idx));
+                        setActiveDishIndex((prev) => {
+                          if (prev === idx) return Math.max(0, idx - 1);
+                          return prev > idx ? prev - 1 : prev;
+                        });
+                      }}
+                      aria-label={`Remove dish ${idx + 1}`}
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                    >
+                      <X className="h-3 w-3" />
+                      Remove
+                    </button>
+                  </div>
+                )}
+                <textarea
+                  id={`meal-dish-${idx}`}
+                  rows={idx === 0 ? 3 : 2}
+                  autoFocus={idx === 0 && open}
+                  value={dish}
+                  onFocus={() => setActiveDishIndex(idx)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setDishes((prev) => prev.map((curr, i) => (i === idx ? nextVal : curr)));
+                  }}
+                  placeholder={
+                    idx === 0
+                      ? 'Dish 1 — e.g., "Chicken yellow curry with rice" (or paste a receipt)'
+                      : 'Next dish — e.g., "Mango sticky rice", side, or drink'
+                  }
+                  className="w-full resize-none rounded-2xl border border-stone-200 bg-[#FAF8F5] px-4 py-3 text-sm leading-relaxed text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/15 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100 dark:placeholder:text-stone-500 dark:focus:bg-stone-900"
+                />
+              </div>
+            ))}
+          </div>
+
+          {dishes.length < MAX_DISHES_PER_ENTRY && (
+            <button
+              type="button"
+              onClick={() => {
+                const nextIndex = dishes.length;
+                setDishes((prev) => [...prev, ""]);
+                setActiveDishIndex(nextIndex);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-teal-600/50 bg-teal-50/50 px-3.5 py-1.5 text-xs font-semibold text-teal-800 transition-colors hover:border-teal-600 hover:bg-teal-50 dark:border-teal-500/40 dark:bg-teal-500/10 dark:text-teal-300 dark:hover:bg-teal-500/20"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add another dish
+            </button>
+          )}
         </div>
 
         {/* Optional Attachment Pills (tucked away cleanly until needed) */}
@@ -247,19 +330,6 @@ export function LogFoodDrawer({
 
             <button
               type="button"
-              onClick={() => setShowRestaurant((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                showRestaurant || restaurant
-                  ? "border-teal-600/40 bg-teal-50 text-teal-800 dark:border-teal-500/40 dark:bg-teal-500/15 dark:text-teal-200"
-                  : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200"
-              }`}
-            >
-              <Store className="h-3.5 w-3.5" />
-              Restaurant
-            </button>
-
-            <button
-              type="button"
               onClick={() => setShowBarcode((v) => !v)}
               className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
                 showBarcode || barcodeInput
@@ -271,16 +341,6 @@ export function LogFoodDrawer({
               Barcode
             </button>
           </div>
-
-          {showRestaurant && (
-            <input
-              type="text"
-              value={restaurant}
-              onChange={(e) => setRestaurant(e.target.value)}
-              placeholder="Restaurant or brand name"
-              className="w-full rounded-xl border border-stone-200 bg-[#FAF8F5] px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
-            />
-          )}
 
           {showBarcode && (
             <input

@@ -1,5 +1,7 @@
 import {
+  MAX_DISHES_PER_ENTRY,
   MAX_PHOTOS_PER_ENTRY,
+  normalizeMealDishes,
   type BarcodeAttachment,
   type MealSlot,
 } from "@dishsense/shared";
@@ -35,7 +37,8 @@ import { useMobileTheme } from "../../src/lib/mobileThemeContext";
 export default function LogMealScreen() {
   const { colors } = useMobileTheme();
   const { isAdmin: canForceProcess, refresh } = useMobileSession();
-  const [text, setText] = useState("");
+  const [dishes, setDishes] = useState<string[]>([""]);
+  const [activeDishIndex, setActiveDishIndex] = useState(0);
   const [restaurant, setRestaurant] = useState("");
   const [mealSlot, setMealSlot] = useState<MealSlot>("lunch");
   const [barcodes, setBarcodes] = useState<BarcodeAttachment[]>([]);
@@ -46,8 +49,9 @@ export default function LogMealScreen() {
   const [recording, setRecording] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [undoDictationText, setUndoDictationText] = useState<string | null>(null);
+  const [undoDictationDishes, setUndoDictationDishes] = useState<string[] | null>(null);
   const dictationBaseRef = useRef("");
+  const activeDishRef = useRef(0);
 
   const [cameraPerm, requestCameraPerm] = useCameraPermissions();
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -55,13 +59,17 @@ export default function LogMealScreen() {
   useSpeechRecognitionEvent("result", (event) => {
     const transcript = event.results[0]?.transcript;
     if (transcript) {
-      setText(mergeDictatedTranscript(dictationBaseRef.current, transcript));
+      const targetIdx = activeDishRef.current;
+      const merged = mergeDictatedTranscript(dictationBaseRef.current, transcript);
+      setDishes((prev) =>
+        prev.map((curr, idx) => (idx === Math.min(targetIdx, prev.length - 1) ? merged : curr)),
+      );
     }
   });
   useSpeechRecognitionEvent("end", () => setListening(false));
 
   const hasDraft =
-    text.trim().length > 0 ||
+    dishes.some((d) => d.trim().length > 0) ||
     restaurant.trim().length > 0 ||
     barcodes.length > 0 ||
     photoUris.length > 0 ||
@@ -72,12 +80,14 @@ export default function LogMealScreen() {
       ExpoSpeechRecognitionModule.stop();
       setListening(false);
     }
-    setText("");
+    setDishes([""]);
+    setActiveDishIndex(0);
+    activeDishRef.current = 0;
     setRestaurant("");
     setBarcodes([]);
     setPhotoUris([]);
     setAudioUri(undefined);
-    setUndoDictationText(null);
+    setUndoDictationDishes(null);
     setFeedback("Draft cleared.");
   };
 
@@ -92,20 +102,22 @@ export default function LogMealScreen() {
       setFeedback("Microphone/speech permission denied.");
       return;
     }
-    dictationBaseRef.current = text;
-    setUndoDictationText(text);
+    const targetIdx = Math.min(activeDishIndex, Math.max(0, dishes.length - 1));
+    activeDishRef.current = targetIdx;
+    dictationBaseRef.current = dishes[targetIdx] ?? "";
+    setUndoDictationDishes([...dishes]);
     setListening(true);
     ExpoSpeechRecognitionModule.start({ lang: "en-US", interimResults: true });
   };
 
   const handleUndoDictation = () => {
-    if (undoDictationText === null) return;
+    if (undoDictationDishes === null) return;
     if (listening) {
       ExpoSpeechRecognitionModule.stop();
       setListening(false);
     }
-    setText(undoDictationText);
-    setUndoDictationText(null);
+    setDishes(undoDictationDishes);
+    setUndoDictationDishes(null);
     setFeedback("Reverted last dictation.");
   };
 
@@ -194,8 +206,9 @@ export default function LogMealScreen() {
   };
 
   const handleSubmit = async (forceProcess: boolean) => {
-    if (!text.trim() && barcodes.length === 0 && photoUris.length === 0 && !audioUri) {
-      setFeedback("Add a description, voice memo, barcode, or meal photo first.");
+    const { text, dishes: structuredDishes } = normalizeMealDishes(dishes);
+    if (!text && barcodes.length === 0 && photoUris.length === 0 && !audioUri) {
+      setFeedback("Add a dish description, voice memo, barcode, or meal photo first.");
       return;
     }
     setSubmitting(true);
@@ -203,6 +216,7 @@ export default function LogMealScreen() {
     try {
       const entry = await submitMobileMealEntry({
         text,
+        dishes: structuredDishes,
         restaurant,
         mealSlot,
         barcodes,
@@ -210,12 +224,14 @@ export default function LogMealScreen() {
         audioUri,
         forceProcess: forceProcess && canForceProcess,
       });
-      setText("");
+      setDishes([""]);
+      setActiveDishIndex(0);
+      activeDishRef.current = 0;
       setRestaurant("");
       setBarcodes([]);
       setPhotoUris([]);
       setAudioUri(undefined);
-      setUndoDictationText(null);
+      setUndoDictationDishes(null);
       await refresh();
       setFeedback(
         forceProcess && canForceProcess
@@ -293,14 +309,16 @@ export default function LogMealScreen() {
         </View>
 
         <View style={{ gap: 6 }}>
+          <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+            Restaurant / brand (optional)
+          </Text>
           <TextInput
-            multiline
-            value={text}
-            onChangeText={setText}
-            placeholder='Example: "Orange chicken and half super greens with 20 oz water"'
+            value={restaurant}
+            onChangeText={setRestaurant}
+            placeholder="e.g., Thai in Town, Chipotle, Tyson"
             placeholderTextColor={colors.textMuted}
             style={[
-              styles.textArea,
+              styles.input,
               {
                 backgroundColor: colors.surfaceMuted,
                 borderColor: colors.border,
@@ -308,7 +326,88 @@ export default function LogMealScreen() {
               },
             ]}
           />
-          {undoDictationText !== null && !listening && (
+        </View>
+
+        <View style={{ gap: 8 }}>
+          <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+            {dishes.length > 1 ? "Dishes" : "What did you eat?"}
+          </Text>
+          {dishes.map((dish, idx) => (
+            <View key={idx} style={{ gap: 4 }}>
+              {dishes.length > 1 && (
+                <View style={styles.dishHeaderRow}>
+                  <Text style={[styles.dishLabel, { color: colors.textMuted }]}>
+                    Dish {idx + 1}
+                  </Text>
+                  <Pressable
+                    accessibilityLabel={`Remove dish ${idx + 1}`}
+                    onPress={() => {
+                      setDishes((prev) => prev.filter((_, i) => i !== idx));
+                      setActiveDishIndex((prev) => {
+                        const next = prev === idx ? Math.max(0, idx - 1) : prev > idx ? prev - 1 : prev;
+                        activeDishRef.current = next;
+                        return next;
+                      });
+                    }}
+                    style={[
+                      styles.removeDishBtn,
+                      { backgroundColor: colors.roseSoft, borderColor: colors.roseBorder },
+                    ]}
+                  >
+                    <Text style={[styles.removeDishText, { color: colors.roseText }]}>
+                      Remove ×
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
+              <TextInput
+                multiline
+                value={dish}
+                onFocus={() => {
+                  setActiveDishIndex(idx);
+                  activeDishRef.current = idx;
+                }}
+                onChangeText={(nextVal) =>
+                  setDishes((prev) => prev.map((curr, i) => (i === idx ? nextVal : curr)))
+                }
+                placeholder={
+                  idx === 0
+                    ? 'Dish 1 — e.g., "Chicken yellow curry with rice"'
+                    : 'Next dish — e.g., "Mango sticky rice", side, or drink'
+                }
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  idx === 0 ? styles.textArea : styles.dishInput,
+                  {
+                    backgroundColor: colors.surfaceMuted,
+                    borderColor: colors.border,
+                    color: colors.textPrimary,
+                  },
+                ]}
+              />
+            </View>
+          ))}
+
+          {dishes.length < MAX_DISHES_PER_ENTRY && (
+            <Pressable
+              onPress={() => {
+                const nextIndex = dishes.length;
+                setDishes((prev) => [...prev, ""]);
+                setActiveDishIndex(nextIndex);
+                activeDishRef.current = nextIndex;
+              }}
+              style={[
+                styles.addDishBtn,
+                { borderColor: colors.teal, backgroundColor: colors.tealSoft },
+              ]}
+            >
+              <Text style={[styles.addDishText, { color: colors.tealText }]}>
+                + Add another dish
+              </Text>
+            </Pressable>
+          )}
+
+          {undoDictationDishes !== null && !listening && (
             <Pressable
               onPress={handleUndoDictation}
               style={[
@@ -322,21 +421,6 @@ export default function LogMealScreen() {
             </Pressable>
           )}
         </View>
-
-        <TextInput
-          value={restaurant}
-          onChangeText={setRestaurant}
-          placeholder="Restaurant / brand (optional)"
-          placeholderTextColor={colors.textMuted}
-          style={[
-            styles.input,
-            {
-              backgroundColor: colors.surfaceMuted,
-              borderColor: colors.border,
-              color: colors.textPrimary,
-            },
-          ]}
-        />
 
         <View style={styles.actionGrid}>
           <Pressable
@@ -610,13 +694,45 @@ const styles = StyleSheet.create({
   },
   slotText: { fontSize: 12, textTransform: "capitalize", fontWeight: "600" },
   textArea: {
-    minHeight: 104,
+    minHeight: 88,
     borderRadius: 16,
     borderWidth: 1,
     padding: 14,
     fontSize: 14,
     textAlignVertical: "top",
   },
+  dishInput: {
+    minHeight: 56,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+    fontSize: 14,
+    textAlignVertical: "top",
+  },
+  fieldLabel: { fontSize: 12, fontWeight: "600" },
+  dishHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 2,
+  },
+  dishLabel: { fontSize: 11, fontWeight: "700" },
+  removeDishBtn: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    paddingVertical: 2,
+  },
+  removeDishText: { fontSize: 11, fontWeight: "700" },
+  addDishBtn: {
+    alignSelf: "flex-start",
+    borderRadius: 999,
+    borderWidth: 1,
+    borderStyle: "dashed",
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  addDishText: { fontSize: 12, fontWeight: "700" },
   undoChip: {
     alignSelf: "flex-start",
     borderRadius: 999,

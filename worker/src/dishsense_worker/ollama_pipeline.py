@@ -702,12 +702,20 @@ def build_user_prompt(
     clarification_answers: list[dict[str, str]] | None = None,
     grounded_candidates: list[GroundedFoodCandidate] | None = None,
     scanned_barcodes: list[dict[str, Any]] | None = None,
+    explicit_dishes: list[str] | None = None,
     is_receipt: bool = False,
     visual_observations: str | None = None,
     photo_count: int = 0,
 ) -> str:
     sections: list[str] = []
-    if description.strip():
+    clean_dishes = [d.strip() for d in (explicit_dishes or []) if d and d.strip()]
+    if len(clean_dishes) >= 2:
+        numbered = "\n".join(f"{idx}. {dish}" for idx, dish in enumerate(clean_dishes, start=1))
+        sections.append(
+            "Separate dishes listed by the user (emit ONE item for EACH listed dish — "
+            f"do NOT drop or merge them):\n{numbered}"
+        )
+    elif description.strip():
         label = (
             "Parsed restaurant receipt (address/tax/totals stripped; do NOT double-count combo "
             "headers with sub-items):"
@@ -913,6 +921,7 @@ class OllamaDishAnalyzer:
         clarification_answers: list[dict[str, str]] | None = None,
         grounded_candidates: list[GroundedFoodCandidate] | None = None,
         scanned_barcodes: list[dict[str, Any]] | None = None,
+        explicit_dishes: list[str] | None = None,
         is_receipt: bool = False,
         visual_observations: str | None = None,
         keep_alive: int | str = 0,
@@ -925,6 +934,7 @@ class OllamaDishAnalyzer:
             clarification_answers=clarification_answers,
             grounded_candidates=grounded_candidates,
             scanned_barcodes=scanned_barcodes,
+            explicit_dishes=explicit_dishes,
             is_receipt=is_receipt,
             visual_observations=visual_observations,
             photo_count=len(valid_images),

@@ -157,4 +157,31 @@ describe("Mobile Payload & Media Helpers", () => {
     );
     expect(mergeDictatedTranscript("Already typed", "   ")).toBe("Already typed");
   });
+
+  it("preserves optional dishes array on queued mobile meal payloads and omits when unset", () => {
+    const multi = buildQueuedMealPayload({
+      id: "m-multi",
+      text: "Chicken yellow curry with rice\nMango sticky rice",
+      dishes: ["Chicken yellow curry with rice", "Mango sticky rice"],
+      restaurant: "Thai in Town",
+      mealSlot: "dinner",
+      barcodes: [],
+      nowUtc: "2026-12-26T02:47:00.000Z",
+    });
+    const parsedMulti = FoodEntrySchema.parse(multi);
+    expect(parsedMulti.rawInput.dishes).toEqual([
+      "Chicken yellow curry with rice",
+      "Mango sticky rice",
+    ]);
+
+    const single = buildQueuedMealPayload({
+      id: "m-single",
+      text: "Orange chicken",
+      mealSlot: "lunch",
+      barcodes: [],
+      nowUtc: "2026-12-26T02:47:00.000Z",
+    });
+    const parsedSingle = FoodEntrySchema.parse(single);
+    expect("dishes" in parsedSingle.rawInput).toBe(false);
+  });
 });

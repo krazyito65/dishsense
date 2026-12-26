@@ -103,6 +103,7 @@ export type ClientAdminAction =
 
 export interface NewMealInput {
   text: string;
+  dishes?: string[];
   restaurant?: string;
   mealSlot: MealSlot;
   barcodes: Array<{ code: string; servings: number }>;
@@ -1102,6 +1103,7 @@ export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
       forceProcess: Boolean(input.forceProcess) && isDemoStoreAdmin(store),
       rawInput: {
         text: input.text,
+        dishes: input.dishes && input.dishes.length > 0 ? input.dishes : undefined,
         restaurant: input.restaurant || undefined,
         barcodes: input.barcodes,
         photoPaths: [],
@@ -1152,6 +1154,7 @@ export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
     forceProcess: Boolean(input.forceProcess),
     rawInput: {
       text: input.text,
+      dishes: input.dishes && input.dishes.length > 0 ? input.dishes : undefined,
       restaurant: input.restaurant || undefined,
       barcodes: input.barcodes,
       photoPaths,

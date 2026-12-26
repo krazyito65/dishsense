@@ -194,9 +194,25 @@ export const BarcodeAttachmentSchema = z.object({
 export type BarcodeAttachment = z.infer<typeof BarcodeAttachmentSchema>;
 
 export const MAX_PHOTOS_PER_ENTRY = 8;
+export const MAX_DISHES_PER_ENTRY = 12;
+
+export function normalizeMealDishes(rawDishes: readonly string[]): {
+  text: string;
+  dishes?: string[];
+} {
+  const cleaned = rawDishes
+    .map((d) => d.trim())
+    .filter((d) => d.length > 0)
+    .slice(0, MAX_DISHES_PER_ENTRY);
+  return {
+    text: cleaned.join("\n"),
+    dishes: cleaned.length >= 2 ? cleaned : undefined,
+  };
+}
 
 export const RawMealInputSchema = z.object({
   text: z.string().max(4000).default(""),
+  dishes: z.array(z.string().min(1).max(1000)).max(MAX_DISHES_PER_ENTRY).optional(),
   restaurant: z.string().max(200).optional(),
   barcodes: z.array(BarcodeAttachmentSchema).default([]),
   photoPaths: z.array(z.string()).default([]),

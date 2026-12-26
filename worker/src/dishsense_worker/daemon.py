@@ -137,13 +137,31 @@ def process_single_entry(
                 local_photos.append(local_img)
 
         # 3. Receipt pre-parsing (strips PII/boilerplate) + optional 2-pass visual grounding
+        raw_dishes = raw_input.get("dishes") or []
+        explicit_dishes = [
+            str(d).strip()
+            for d in raw_dishes
+            if isinstance(d, str) and str(d).strip()
+        ]
         parsed_text = parse_meal_text(
             description,
             str(restaurant) if restaurant else None,
         )
         effective_restaurant = parsed_text.restaurant
         prompt_description = parsed_text.cleaned_text
-        dish_queries = list(parsed_text.dish_queries)
+        if len(explicit_dishes) >= 2:
+            dish_queries = []
+            seen_dq: set[str] = set()
+            for dish in explicit_dishes:
+                per_dish_parsed = parse_meal_text(dish, effective_restaurant)
+                candidates_q = list(per_dish_parsed.dish_queries) or [dish]
+                for dq in candidates_q:
+                    clean_dq = dq.strip()
+                    if clean_dq and clean_dq.lower() not in seen_dq:
+                        seen_dq.add(clean_dq.lower())
+                        dish_queries.append(clean_dq)
+        else:
+            dish_queries = list(parsed_text.dish_queries)
         if audio_transcript and str(audio_transcript).strip():
             transcript_parsed = parse_meal_text(str(audio_transcript))
             for tq in transcript_parsed.dish_queries:
@@ -312,6 +330,7 @@ def process_single_entry(
             clarification_answers=answered_clarifications or None,
             grounded_candidates=grounded or None,
             scanned_barcodes=scanned_barcodes or None,
+            explicit_dishes=explicit_dishes if len(explicit_dishes) >= 2 else None,
             is_receipt=parsed_text.is_receipt,
             visual_observations=visual_observations,
             keep_alive=0,

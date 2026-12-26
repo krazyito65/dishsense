@@ -60,6 +60,7 @@ export function mergeDictatedTranscript(baseText: string, transcript: string): s
 export function buildQueuedMealPayload(params: {
   id: string;
   text: string;
+  dishes?: string[];
   restaurant?: string;
   mealSlot: MealSlot;
   barcodes: BarcodeAttachment[];
@@ -78,6 +79,7 @@ export function buildQueuedMealPayload(params: {
     forceProcess: Boolean(params.forceProcess),
     rawInput: {
       text: params.text.trim(),
+      dishes: params.dishes && params.dishes.length > 0 ? params.dishes : undefined,
       restaurant: params.restaurant?.trim() || undefined,
       barcodes: params.barcodes,
       photoPaths: params.photoPaths ?? [],

@@ -50,8 +50,10 @@ import {
   lbToKg,
   makeMonthKey,
   mlToFlOz,
+  normalizeMealDishes,
   PreApprovedInviteSchema,
   rankFoodsByMetric,
+  RawMealInputSchema,
   shiftMonthKey,
   resolveGoalsForDay,
   saltGramsToSodiumMg,
@@ -981,5 +983,33 @@ describe("Calendar Date Picker Helpers", () => {
     const days = new Set(["2025-11-05", "2026-12-20", "2026-12-24"]);
     expect(Array.from(collectMonthsWithData(days)).sort()).toEqual(["2025-11", "2026-12"]);
     expect(Array.from(collectYearsWithData(days)).sort()).toEqual([2025, 2026]);
+  });
+});
+
+describe("Structured Meal Dishes Helper", () => {
+  it("normalizes single vs multiple dish inputs and validates backwards-compatible schemas", () => {
+    expect(normalizeMealDishes([])).toEqual({ text: "", dishes: undefined });
+    expect(normalizeMealDishes(["  ", ""])).toEqual({ text: "", dishes: undefined });
+    expect(normalizeMealDishes(["Chicken pita", "  "])).toEqual({
+      text: "Chicken pita",
+      dishes: undefined,
+    });
+    expect(
+      normalizeMealDishes(["  Yellow curry with chicken and rice ", "Mango sticky rice", " "]),
+    ).toEqual({
+      text: "Yellow curry with chicken and rice\nMango sticky rice",
+      dishes: ["Yellow curry with chicken and rice", "Mango sticky rice"],
+    });
+
+    const legacy = RawMealInputSchema.parse({ text: "Orange chicken" });
+    expect(legacy.dishes).toBeUndefined();
+
+    const multi = RawMealInputSchema.parse({
+      text: "Yellow curry\nMango sticky rice",
+      dishes: ["Yellow curry", "Mango sticky rice"],
+      restaurant: "Thai in Town",
+    });
+    expect(multi.dishes).toEqual(["Yellow curry", "Mango sticky rice"]);
+    expect(multi.restaurant).toBe("Thai in Town");
   });
 });

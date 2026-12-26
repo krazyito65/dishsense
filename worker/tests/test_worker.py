@@ -3263,3 +3263,87 @@ def test_brand_matches_blocks_generic_cuisine_false_positives() -> None:
     assert brand_matches_user_input(benson, "Benson chorizo burrito") is True
     assert brand_matches_user_input(benson, "two breakfast chorizo burrito") is False
     assert brand_matches_user_input(jimmy, "1 lettuce wrap sandwich", "Jimmy John's") is True
+
+
+def test_process_single_entry_grounds_explicit_dishes_and_numbers_prompt(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from dishsense_worker import daemon
+    from dishsense_worker.ollama_pipeline import build_user_prompt
+
+    prompt = build_user_prompt(
+        description="Chicken yellow curry with rice\nMango sticky rice",
+        restaurant="Thai in Town",
+        explicit_dishes=["Chicken yellow curry with rice", "Mango sticky rice"],
+    )
+    assert "Separate dishes listed by the user" in prompt
+    assert "1. Chicken yellow curry with rice" in prompt
+    assert "2. Mango sticky rice" in prompt
+    assert "Restaurant / source: Thai in Town" in prompt
+
+    seen_local_queries: list[str] = []
+    seen_analyze_kwargs: dict[str, Any] = {}
+
+    class FakeAnalyzer:
+        model = "gemma3:12b"
+        vision_model = "gemma3:12b"
+
+        def analyze_meal(self, **kwargs: Any) -> MealAnalysisResponse:
+            seen_analyze_kwargs.update(kwargs)
+            return MealAnalysisResponse(
+                items=[
+                    AnalyzedFoodItem(
+                        name="Chicken Yellow Curry with Rice",
+                        restaurant="Thai in Town",
+                        portion_description="1 order",
+                        source="ollama_estimate",
+                        source_ref=None,
+                        confidence=0.85,
+                        nutrients=_req_nutrients(calories=840.0, protein_g=42.0),
+                    ),
+                    AnalyzedFoodItem(
+                        name="Mango Sticky Rice",
+                        restaurant="Thai in Town",
+                        portion_description="1 dessert order",
+                        source="ollama_estimate",
+                        source_ref=None,
+                        confidence=0.85,
+                        nutrients=_req_nutrients(calories=440.0, protein_g=6.0),
+                    ),
+                ],
+                needs_clarification=False,
+                clarifications=[],
+                extracted_water_ml=None,
+                notes=None,
+            )
+
+    def fake_local(q: str, *_a: Any, **_k: Any) -> list[Any]:
+        seen_local_queries.append(q)
+        return []
+
+    monkeypatch.setattr(daemon, "search_local_usda", fake_local)
+    monkeypatch.setattr(daemon, "search_branded_foods", lambda *_a, **_k: [])
+
+    cfg = WorkerConfig(usda_local_db_path=str(tmp_path / "missing.db"))
+    cache = NutritionCache(tmp_path / "cache.sqlite")
+    update, _ = daemon.process_single_entry(
+        {
+            "rawInput": {
+                "text": "Chicken yellow curry with rice\nMango sticky rice",
+                "dishes": ["Chicken yellow curry with rice", "Mango sticky rice"],
+                "restaurant": "Thai in Town",
+                "barcodes": [],
+                "photoPaths": [],
+            }
+        },
+        config=cfg,
+        analyzer=FakeAnalyzer(),
+        cache=cache,
+    )
+
+    assert seen_local_queries == ["Chicken yellow curry", "rice", "Mango sticky rice"]
+    assert seen_analyze_kwargs["explicit_dishes"] == [
+        "Chicken yellow curry with rice",
+        "Mango sticky rice",
+    ]
+    assert update["totals"]["calories"] == 1280
