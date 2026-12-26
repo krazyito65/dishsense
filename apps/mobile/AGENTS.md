@@ -5,5 +5,5 @@
 - Authenticate via the first-party `/mobile-auth` browser bridge returning `dishsense://auth-callback` (using `expo-web-browser`, not `expo-auth-session`).
 - Support up to `MAX_PHOTOS_PER_ENTRY = 8` compressed meal photos (`<= 1280px` JPEG) via `expo-image-manipulator` prior to Cloud Storage upload.
 - Use plain-English spelled-out macro labels on cards and never add weight tracking.
-- Play Store release builds run via `.github/workflows/build-android.yml` on `v*` tags, published releases, or manual `workflow_dispatch`.
+- Play Store release builds run via `.github/workflows/build-android.yml` on `main` pushes touching `apps/mobile/**`, `packages/shared/**`, or `.github/workflows/build-android.yml`, as well as on `v*` tags, published releases, or manual `workflow_dispatch`.
 - Emit strict UTC ISO-8601 (`...Z`) timestamps for all queued meals, water logs, and clarification answers.

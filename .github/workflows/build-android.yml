@@ -2,6 +2,12 @@ name: Build Android Release
 
 on:
   push:
+    branches:
+      - main
+    paths:
+      - "apps/mobile/**"
+      - "packages/shared/**"
+      - ".github/workflows/build-android.yml"
     tags:
       - "v*"
   release:
