@@ -38,7 +38,10 @@ CRITICAL RULES:
      all listed toppings/spreads. NEVER split minor sandwich, pita, wrap, burger, taco, or bowl
      toppings or smears (lettuce, onions, tomatoes, olives, pickles, dollop of hummus/sauce/mayo)
      into separate items; only list genuinely separate dishes, sides (e.g., fries, side salad),
-     or drinks as separate items.
+     or drinks as separate items. Conversely, NEVER drop or merge genuinely separate dishes, sides,
+     or desserts listed by the user (e.g., 'Yellow curry' and 'Mango sticky rice' must be emitted
+     as TWO separate items with realistic restaurant macros — never replace them with an unrelated
+     packaged pouch).
 2. SOURCE PRIORITY & VARIANT MATCHING:
    - FIRST: Saved Custom Foods (`[custom]`) ALWAYS win over USDA, Open Food Facts, and estimates
      when they match what the user ate. Set source="custom" and confidence=1.0.

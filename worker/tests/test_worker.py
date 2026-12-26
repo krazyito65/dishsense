@@ -3229,3 +3229,37 @@ def test_piece_unit_compatibility_and_weight_only_barcode_guard() -> None:
     assert without_sibling.items[0].nutrients.calories == 629.9
     assert without_sibling.items[0].nutrients.sodium_mg == 1350.0
     assert two_bars.items[0].nutrients.calories == 340.0
+
+
+def test_brand_matches_blocks_generic_cuisine_false_positives() -> None:
+    from dishsense_worker.nutrition_grounding import (
+        GroundedFoodCandidate,
+        NutrientValues,
+        brand_matches_user_input,
+    )
+
+    taste_of_thai = GroundedFoodCandidate(
+        source="openfoodfacts",
+        source_ref="70650800329",
+        name="Yellow Curry Rice",
+        brand="A Taste Of Thai",
+        serving_description="0.75 cup prepared",
+        nutrients_per_serving=NutrientValues(calories=180.0, protein_g=4.0, sodium_mg=610.0),
+    )
+    thai_kitchen = taste_of_thai.model_copy(update={"brand": "Thai Kitchen"})
+    panda = taste_of_thai.model_copy(update={"brand": "Panda Express"})
+    coke = taste_of_thai.model_copy(update={"brand": "Coca-Cola"})
+    benson = taste_of_thai.model_copy(update={"brand": "Benson Restaurants, LLC"})
+    jimmy = taste_of_thai.model_copy(update={"brand": "Jimmy John's"})
+
+    dinner_text = "Yellow curry\nMango sticky rice\nThai in town little elm"
+    assert brand_matches_user_input(taste_of_thai, dinner_text) is False
+    assert brand_matches_user_input(thai_kitchen, "Yellow curry from Thai in town") is False
+    assert brand_matches_user_input(taste_of_thai, "A Taste of Thai yellow curry rice") is True
+    assert brand_matches_user_input(thai_kitchen, "Thai Kitchen coconut milk") is True
+
+    assert brand_matches_user_input(panda, "Panda Express orange chicken") is True
+    assert brand_matches_user_input(coke, "16oz coke") is True
+    assert brand_matches_user_input(benson, "Benson chorizo burrito") is True
+    assert brand_matches_user_input(benson, "two breakfast chorizo burrito") is False
+    assert brand_matches_user_input(jimmy, "1 lettuce wrap sandwich", "Jimmy John's") is True

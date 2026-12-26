@@ -948,6 +948,92 @@ _BRAND_STOP_WORDS = frozenset(
         "cook",
     }
 )
+_GENERIC_BRAND_WORDS = frozenset(
+    {
+        "thai",
+        "chinese",
+        "mexican",
+        "indian",
+        "italian",
+        "japanese",
+        "korean",
+        "greek",
+        "mediterranean",
+        "american",
+        "vietnamese",
+        "asian",
+        "french",
+        "spanish",
+        "latin",
+        "restaurant",
+        "restaurants",
+        "kitchen",
+        "house",
+        "grill",
+        "cafe",
+        "bistro",
+        "express",
+        "market",
+        "bakery",
+        "deli",
+        "farm",
+        "farms",
+        "garden",
+        "fresh",
+        "organic",
+        "natural",
+        "classic",
+        "original",
+        "authentic",
+        "gourmet",
+        "real",
+        "simple",
+        "simply",
+        "select",
+        "choice",
+        "quality",
+        "taste",
+        "flavors",
+        "flavor",
+        "spice",
+        "spices",
+        "curry",
+        "rice",
+        "noodle",
+        "noodles",
+        "pizza",
+        "taco",
+        "tacos",
+        "burger",
+        "burgers",
+        "chicken",
+        "beef",
+        "pork",
+        "fish",
+        "seafood",
+        "sushi",
+        "wrap",
+        "wraps",
+        "sandwich",
+        "sandwiches",
+        "bowl",
+        "bowls",
+        "salad",
+        "salads",
+        "soup",
+        "soups",
+        "bar",
+        "bars",
+        "snacks",
+        "snack",
+        "meals",
+        "meal",
+        "town",
+        "local",
+        "home",
+        "homestyle",
+    }
+)
 _BRAND_ALIASES: dict[str, str] = {
     "coke": "coca",
     "mcd": "mcdonald",
@@ -975,12 +1061,16 @@ def brand_matches_user_input(
     user_text: str,
     restaurant: str | None = None,
 ) -> bool:
-    """Keep brandless hits (unless a named restaurant is expected) or matching brands."""
+    """Keep brandless hits (unless a named restaurant is expected) or distinctive brand matches."""
     if not candidate.brand or not candidate.brand.strip():
         if restaurant and restaurant.strip():
             rest_tokens = {t for t in _word_tokens(restaurant) if t not in _BRAND_STOP_WORDS}
             if rest_tokens:
-                return bool(rest_tokens & set(_word_tokens(candidate.name)))
+                cand_name_tokens = set(_word_tokens(candidate.name))
+                distinctive_rest = rest_tokens - _GENERIC_BRAND_WORDS
+                if distinctive_rest:
+                    return bool(distinctive_rest & cand_name_tokens)
+                return len(rest_tokens) >= 2 and rest_tokens.issubset(cand_name_tokens)
         return True
     brand_tokens = {t for t in _word_tokens(candidate.brand) if t not in _BRAND_STOP_WORDS}
     if not brand_tokens:
@@ -989,7 +1079,13 @@ def brand_matches_user_input(
     for alias, expanded in _BRAND_ALIASES.items():
         if alias in user_tokens:
             user_tokens.add(expanded)
-    return bool(brand_tokens & user_tokens)
+    matched = brand_tokens & user_tokens
+    if not matched:
+        return False
+    distinctive_brand = brand_tokens - _GENERIC_BRAND_WORDS
+    if distinctive_brand:
+        return bool(distinctive_brand & matched)
+    return len(brand_tokens) >= 2 and brand_tokens.issubset(user_tokens)
 
 
 def match_custom_foods(
