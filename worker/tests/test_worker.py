@@ -16,6 +16,7 @@ from dishsense_worker.daemon import build_entry_update_payload
 from dishsense_worker.idle_guard import GpuStatus, evaluate_worker_readiness, get_gpu_status
 from dishsense_worker.nutrition_grounding import (
     NutritionCache,
+    is_likely_alcoholic,
     lookup_barcode_openfoodfacts,
     parse_openfoodfacts_product,
 )
@@ -3610,3 +3611,66 @@ def test_process_single_entry_web_grounding_gating(tmp_path: Path, monkeypatch: 
     )
     assert len(web_calls) == 1
     assert audit_branded["webSearchProvider"] is None
+
+
+def test_is_likely_alcoholic_recognizes_named_beers_cocktails_and_excludes_non_alcoholic() -> None:
+    alcoholic_cases = [
+        "Pint of Blue Moon",
+        "Modelo Especial",
+        "Shiner Bock",
+        "Old Fashioned",
+        "White Claw Black Cherry",
+        "Stella Artois",
+        "Guinness Draught",
+    ]
+    for name in alcoholic_cases:
+        assert is_likely_alcoholic(name) is True, f"Expected alcoholic: {name}"
+
+    non_alcoholic_cases = [
+        "Root Beer",
+        "Ginger Ale",
+        "Ginger Beer",
+        "Beer Battered Fish",
+        "Red Wine Vinegar",
+        "Pint of Strawberries",
+        "Blue Moon Non-Alcoholic",
+        "Lime Seltzer Water",
+        "Truly Grass-Fed Butter",
+    ]
+    for name in non_alcoholic_cases:
+        assert is_likely_alcoholic(name) is False, f"Expected non-alcoholic: {name}"
+
+
+def test_ollama_pipeline_preserves_named_beer_calories() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        content = MealAnalysisResponse(
+            items=[
+                AnalyzedFoodItem(
+                    name="Pint of Blue Moon",
+                    restaurant="Rowdy Cowboy",
+                    portion_description="1 pint (16 fl oz)",
+                    source="ollama_estimate",
+                    source_ref=None,
+                    confidence=0.85,
+                    nutrients=_req_nutrients(
+                        calories=228.0,
+                        protein_g=2.5,
+                        carbs_g=18.3,
+                        fat_g=0.0,
+                        sodium_mg=13.0,
+                    ),
+                )
+            ],
+            needs_clarification=False,
+            clarifications=[],
+            extracted_water_ml=None,
+            notes=None,
+        ).model_dump_json()
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        analyzer = OllamaDishAnalyzer(model="gemma3:12b", client=client)
+        res = analyzer.analyze_meal(description="Pint of Blue Moon", restaurant="Rowdy Cowboy")
+
+    assert len(res.items) == 1
+    assert res.items[0].nutrients.calories == 228.0

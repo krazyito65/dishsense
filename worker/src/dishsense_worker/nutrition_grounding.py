@@ -174,10 +174,25 @@ def _has_off_kcal(nutriments: dict[str, Any]) -> bool:
     return False
 
 
+_NON_ALCOHOLIC_RE = re.compile(
+    r"\b(?:root\s+beer|ginger\s+(?:beer|ale)|cream\s+soda|seltzer\s+water|"
+    r"non[- ]?alcoholic|alcohol[- ]?free|0\.0%|mocktail|vinegar|cooking\s+wine|"
+    r"battered|ice\s+cream|gelato|sorbet)\b",
+    re.IGNORECASE,
+)
+
 _ALCOHOL_RE = re.compile(
     r"\b(?:vodka|whiskey|whisky|bourbon|gin|rum|tequila|brandy|cognac|scotch|liqueur|"
-    r"wine|beer|lager|ipa|ale|stout|cider|seltzer|champagne|prosecco|sake|soju|"
-    r"mezcal|schnapps|absinthe|cocktail|margarita|mojito)\b",
+    r"wine|beer|lager|ipa|ale|stout|porter|pilsner|hefeweizen|witbier|kolsch|bock|"
+    r"draft|draught|cider|seltzer|champagne|prosecco|sake|soju|mezcal|schnapps|"
+    r"absinthe|cocktail|margarita|mojito|blue\s+moon|modelo|corona|budweiser|"
+    r"bud\s+light|coors|miller\s+(?:lite|high\s+life|genuine)|heineken|michelob|"
+    r"shiner|guinness|dos\s+equis|stella\s+artois|sam\s+adams|samuel\s+adams|"
+    r"yuengling|pacifico|white\s+claw|truly\s+(?:hard|seltzer|unruly|vodka)|"
+    r"high\s+noon|old\s+fashioned|martini|negroni|paloma|mimosa|sangria|daiquiri|"
+    r"manhattan|cosmopolitan|spritz|aperol|bloody\s+mary|long\s+island|moscow\s+mule|"
+    r"pina\s+colada|mai\s+tai|bellini|michelada|chelada|gin\s+and\s+tonic|"
+    r"rum\s+and\s+coke|whiskey\s+sour)\b",
     re.IGNORECASE,
 )
 
@@ -194,6 +209,8 @@ def is_likely_alcoholic(
             if isinstance(val, int | float) and float(val) > 0.5:
                 return True
     haystack = f"{brand or ''} {name}"
+    if _NON_ALCOHOLIC_RE.search(haystack):
+        return False
     return bool(_ALCOHOL_RE.search(haystack))
 
 
