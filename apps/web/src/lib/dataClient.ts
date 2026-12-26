@@ -1,4 +1,5 @@
 import {
+  assertUtcIso,
   computeAuditTimestamps,
   CURRENT_DISCLAIMER_VERSION,
   diffMealEditForAudit,
@@ -1181,11 +1182,15 @@ export async function queueMealEntry(input: NewMealInput): Promise<FoodEntry> {
   return entry;
 }
 
-export async function addWaterLog(amountMl: number, note?: string): Promise<WaterLog> {
+export async function addWaterLog(
+  amountMl: number,
+  note?: string,
+  loggedAtUtc?: string,
+): Promise<WaterLog> {
   const id = crypto.randomUUID();
   const log: WaterLog = stripUndefined({
     id,
-    loggedAtUtc: nowUtcIso(),
+    loggedAtUtc: loggedAtUtc ? assertUtcIso(loggedAtUtc, "loggedAtUtc") : nowUtcIso(),
     amountMl,
     source: "quick_add",
     note: note?.trim() || undefined,

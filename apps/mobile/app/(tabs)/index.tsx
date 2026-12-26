@@ -12,6 +12,7 @@ import {
   getViewerTimeZone,
   METRIC_LABELS,
   resolveGoalsForDay,
+  resolveLoggedAtUtcForDay,
   shiftDayKey,
   sodiumMgToSaltGrams,
   todayLocalDayKey,
@@ -98,7 +99,9 @@ export default function TodayScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [lastWater, setLastWater] = useState<{ id: string; oz: number } | null>(null);
+  const [lastWater, setLastWater] = useState<{ id: string; oz: number; dayLabel: string } | null>(
+    null,
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -214,8 +217,13 @@ export default function TodayScreen() {
   const handleWater = async (oz: number) => {
     setBusy(true);
     try {
-      const created = await logMobileWater(flOzToMl(oz));
-      setLastWater({ id: created.id, oz });
+      const loggedAtUtc = resolveLoggedAtUtcForDay(selectedDay, tz);
+      const created = await logMobileWater(flOzToMl(oz), loggedAtUtc);
+      setLastWater({
+        id: created.id,
+        oz,
+        dayLabel: friendlyDayHeading(selectedDay, todayKey),
+      });
       await refresh();
     } finally {
       setBusy(false);
@@ -513,7 +521,11 @@ export default function TodayScreen() {
           { backgroundColor: colors.surface, borderColor: colors.border },
         ]}
       >
-        <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>Quick Water</Text>
+        <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>
+          {selectedDay === todayKey
+            ? "Quick Water"
+            : `Quick Water · ${friendlyDayHeading(selectedDay, todayKey)}`}
+        </Text>
         <View style={styles.row}>
           {profile.waterQuickAmountsOz.map((oz) => (
             <Pressable
@@ -538,7 +550,9 @@ export default function TodayScreen() {
             ]}
           >
             <Text style={[styles.undoText, { color: colors.skyText }]}>
-              Added +{lastWater.oz} fl oz water
+              {lastWater.dayLabel === "Today"
+                ? `Added +${lastWater.oz} fl oz water`
+                : `Added +${lastWater.oz} fl oz water (${lastWater.dayLabel})`}
             </Text>
             <Pressable disabled={busy} onPress={() => void handleUndoWater()}>
               <Text style={[styles.undoLink, { color: colors.skyText }]}>Undo</Text>

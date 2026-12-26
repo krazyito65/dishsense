@@ -41,6 +41,7 @@ import {
   getLocalDayKey,
   getLocalHour,
   getMonthKey,
+  resolveLoggedAtUtcForDay,
   GOAL_PRESETS,
   GoalHistoryEntrySchema,
   hasAcceptedCurrentDisclaimer,
@@ -1011,5 +1012,36 @@ describe("Structured Meal Dishes Helper", () => {
     });
     expect(multi.dishes).toEqual(["Yellow curry", "Mango sticky rice"]);
     expect(multi.restaurant).toBe("Thai in Town");
+  });
+});
+
+describe("resolveLoggedAtUtcForDay", () => {
+  it("preserves nowUtc on the same local day and anchors other days to local noon UTC", () => {
+    const nowUtc = "2026-12-26T21:00:00.000Z";
+    expect(resolveLoggedAtUtcForDay("2026-12-26", "America/Chicago", nowUtc)).toBe(nowUtc);
+
+    const prevDay = resolveLoggedAtUtcForDay("2026-12-25", "America/Chicago", nowUtc);
+    expect(prevDay).toBe("2026-12-25T18:00:00.000Z");
+    expect(prevDay.endsWith("Z")).toBe(true);
+    expect(getLocalDayKey(prevDay, "America/Chicago")).toBe("2026-12-25");
+
+    // DST spring-forward day in America/Chicago (CDT UTC-5 at local noon)
+    const dstDay = resolveLoggedAtUtcForDay("2026-03-08", "America/Chicago", nowUtc);
+    expect(dstDay.endsWith("Z")).toBe(true);
+    expect(getLocalDayKey(dstDay, "America/Chicago")).toBe("2026-03-08");
+    expect(dstDay).toBe("2026-03-08T17:00:00.000Z");
+
+    // Extreme positive, negative, and half-hour offsets
+    const kiritimati = resolveLoggedAtUtcForDay("2026-12-25", "Pacific/Kiritimati", nowUtc);
+    expect(kiritimati.endsWith("Z")).toBe(true);
+    expect(getLocalDayKey(kiritimati, "Pacific/Kiritimati")).toBe("2026-12-25");
+
+    const honolulu = resolveLoggedAtUtcForDay("2026-12-25", "Pacific/Honolulu", nowUtc);
+    expect(honolulu.endsWith("Z")).toBe(true);
+    expect(getLocalDayKey(honolulu, "Pacific/Honolulu")).toBe("2026-12-25");
+
+    const kolkata = resolveLoggedAtUtcForDay("2026-12-25", "Asia/Kolkata", nowUtc);
+    expect(kolkata.endsWith("Z")).toBe(true);
+    expect(getLocalDayKey(kolkata, "Asia/Kolkata")).toBe("2026-12-25");
   });
 });

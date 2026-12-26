@@ -345,3 +345,63 @@ export function collectYearsWithData(daysWithData: ReadonlySet<string>): Set<num
   }
   return years;
 }
+
+/**
+ * Resolves a UTC ISO timestamp (`...Z`) for a target local calendar day (`YYYY-MM-DD`).
+ * Keeps `nowUtc` verbatim when `dayKey` matches today's local day in `timeZone`;
+ * otherwise anchors to local noon (`12:00`) in `timeZone` (DST-safe).
+ */
+export function resolveLoggedAtUtcForDay(
+  dayKey: string,
+  timeZone: string,
+  nowUtc: string = nowUtcIso(),
+): string {
+  assertUtcIso(nowUtc, "nowUtc");
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!match) {
+    throw new Error(`Invalid day key "${dayKey}". Expected YYYY-MM-DD.`);
+  }
+  if (getLocalDayKey(nowUtc, timeZone) === dayKey) {
+    return nowUtc;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utcNoonMs = Date.UTC(year, month - 1, day, 12, 0, 0);
+
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const parts = formatter.formatToParts(new Date(utcNoonMs));
+  const partVal = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const rawHour = partVal("hour");
+  const localAsUtcMs = Date.UTC(
+    partVal("year"),
+    partVal("month") - 1,
+    partVal("day"),
+    rawHour === 24 ? 0 : rawHour,
+    partVal("minute"),
+    partVal("second"),
+  );
+  const offsetMs = localAsUtcMs - utcNoonMs;
+  const candidateIso = new Date(utcNoonMs - offsetMs).toISOString();
+  if (getLocalDayKey(candidateIso, timeZone) === dayKey) {
+    return candidateIso;
+  }
+
+  for (const shiftHours of [-6, 6, -12, 12]) {
+    const fallbackIso = new Date(utcNoonMs + shiftHours * 3_600_000).toISOString();
+    if (getLocalDayKey(fallbackIso, timeZone) === dayKey) {
+      return fallbackIso;
+    }
+  }
+  return candidateIso;
+}

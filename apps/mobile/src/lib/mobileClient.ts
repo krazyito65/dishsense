@@ -1,4 +1,5 @@
 import {
+  assertUtcIso,
   computeAuditTimestamps,
   emptyNutrientProfile,
   getViewerTimeZone,
@@ -357,11 +358,14 @@ export async function fetchMobileEntryById(entryId: string): Promise<FoodEntry |
   return { id: snap.id, ...(snap.data() as Omit<FoodEntry, "id">) };
 }
 
-export async function logMobileWater(amountMl: number): Promise<WaterLog> {
+export async function logMobileWater(
+  amountMl: number,
+  loggedAtUtc?: string,
+): Promise<WaterLog> {
   const id = Crypto.randomUUID();
   const log: WaterLog = {
     id,
-    loggedAtUtc: nowUtcIso(),
+    loggedAtUtc: loggedAtUtc ? assertUtcIso(loggedAtUtc, "loggedAtUtc") : nowUtcIso(),
     amountMl,
     source: "quick_add",
   };

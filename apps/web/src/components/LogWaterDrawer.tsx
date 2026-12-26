@@ -1,8 +1,11 @@
 import {
   flOzToMl,
   formatLocalTime,
+  formatShortDay,
   formatWaterValue,
   mlToFlOz,
+  resolveLoggedAtUtcForDay,
+  shiftDayKey,
   type UnitPrefs,
   type WaterLog,
 } from "@dishsense/shared";
@@ -19,6 +22,8 @@ interface LogWaterDrawerProps {
   quickAmountsOz: number[];
   unitPrefs: UnitPrefs;
   todayWaterLogs: WaterLog[];
+  selectedDay: string;
+  todayKey: string;
   viewerTimeZone: string;
   onSaved: () => Promise<void>;
 }
@@ -38,6 +43,8 @@ export function LogWaterDrawer({
   quickAmountsOz,
   unitPrefs,
   todayWaterLogs,
+  selectedDay,
+  todayKey,
   viewerTimeZone,
   onSaved,
 }: LogWaterDrawerProps) {
@@ -48,12 +55,20 @@ export function LogWaterDrawer({
   const [editAmount, setEditAmount] = useState("");
   const [editNote, setEditNote] = useState("");
 
+  const isToday = selectedDay === todayKey;
+  const dayLabel = isToday
+    ? "Today"
+    : selectedDay === shiftDayKey(todayKey, -1)
+      ? "Yesterday"
+      : formatShortDay(selectedDay);
+
   const pct = goalWaterMl > 0 ? Math.min(100, Math.round((totalWaterMl / goalWaterMl) * 100)) : 0;
 
   const logAmount = async (amountMl: number, logNote?: string) => {
     setBusy(true);
     try {
-      await addWaterLog(amountMl, logNote);
+      const loggedAtUtc = resolveLoggedAtUtcForDay(selectedDay, viewerTimeZone);
+      await addWaterLog(amountMl, logNote, loggedAtUtc);
       setNote("");
       await onSaved();
     } finally {
@@ -100,7 +115,11 @@ export function LogWaterDrawer({
       open={open}
       onClose={onClose}
       title="Log Water"
-      subtitle="Tap a quick size or enter a custom amount."
+      subtitle={
+        isToday
+          ? "Tap a quick size or enter a custom amount."
+          : `Logging water for ${dayLabel}. Tap a quick size or enter a custom amount.`
+      }
     >
       <div className="space-y-6">
         {/* Hydration Progress Card */}
@@ -108,7 +127,9 @@ export function LogWaterDrawer({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sky-800 dark:text-sky-300">
               <Droplets className="h-5 w-5" />
-              <span className="text-sm font-semibold">Today&apos;s Hydration</span>
+              <span className="text-sm font-semibold">
+                {isToday ? "Today's Hydration" : `Hydration · ${dayLabel}`}
+              </span>
             </div>
             <span className="text-xs font-semibold tabular-nums text-sky-700 dark:text-sky-300">
               {pct}%
@@ -189,13 +210,17 @@ export function LogWaterDrawer({
           />
         </div>
 
-        {/* Today's Water History */}
+        {/* Selected Day's Water History */}
         <div className="space-y-2">
           <div className="text-xs font-semibold text-stone-500 dark:text-stone-400">
-            Logged Today ({todayWaterLogs.length})
+            {isToday
+              ? `Logged Today (${todayWaterLogs.length})`
+              : `Logged ${dayLabel} (${todayWaterLogs.length})`}
           </div>
           {todayWaterLogs.length === 0 ? (
-            <p className="text-xs text-stone-400">Nothing logged yet today.</p>
+            <p className="text-xs text-stone-400">
+              {isToday ? "Nothing logged yet today." : `Nothing logged for ${dayLabel}.`}
+            </p>
           ) : (
             <div className="divide-y divide-stone-100 rounded-2xl border border-stone-200/80 bg-white dark:divide-stone-800 dark:border-stone-800 dark:bg-stone-900">
               {todayWaterLogs.map((log) => (

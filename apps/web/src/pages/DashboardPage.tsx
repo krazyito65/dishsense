@@ -9,6 +9,7 @@ import {
   getLocalDayKey,
   METRIC_LABELS,
   resolveGoalsForDay,
+  resolveLoggedAtUtcForDay,
   shiftDayKey,
   sodiumMgToSaltGrams,
   todayLocalDayKey,
@@ -206,10 +207,17 @@ export function DashboardPage({
   const handleQuickBottle = async () => {
     setBusy(true);
     try {
-      const created = await addWaterLog(flOzToMl(16), "Quick bottle");
+      const loggedAtUtc = resolveLoggedAtUtcForDay(selectedDay, viewerTimeZone);
+      const created = await addWaterLog(flOzToMl(16), "Quick bottle", loggedAtUtc);
       await onRefresh();
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-      setQuickToast({ message: "Added 16 fl oz water", waterLogId: created.id });
+      setQuickToast({
+        message:
+          selectedDay === todayKey
+            ? "Added 16 fl oz water"
+            : `Added 16 fl oz water for ${friendlyDayHeading(selectedDay, todayKey)}`,
+        waterLogId: created.id,
+      });
       toastTimerRef.current = setTimeout(() => setQuickToast(null), 5000);
     } finally {
       setBusy(false);
@@ -793,6 +801,8 @@ export function DashboardPage({
         quickAmountsOz={profile.waterQuickAmountsOz}
         unitPrefs={profile.unitPrefs}
         todayWaterLogs={dayWaterLogs}
+        selectedDay={selectedDay}
+        todayKey={todayKey}
         viewerTimeZone={viewerTimeZone}
         onSaved={onRefresh}
       />
