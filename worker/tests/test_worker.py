@@ -784,6 +784,7 @@ def test_get_gpu_status_uses_create_no_window_on_windows(monkeypatch: Any) -> No
         return FakeProc()
 
     monkeypatch.setattr(idle_guard.subprocess, "run", fake_run)
+    monkeypatch.setattr(idle_guard.shutil, "which", lambda _name: "/usr/bin/nvidia-smi")
     monkeypatch.setattr(idle_guard.sys, "platform", "win32")
     monkeypatch.setattr(idle_guard.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
 
@@ -3956,3 +3957,32 @@ def test_serving_text_normalization_and_custom_food_brand_serving_match() -> Non
         restaurant="Jimmy John's",
     )
     assert miss == []
+
+
+def test_idle_guard_skips_idle_probe_when_threshold_zero_and_skips_nvidia_on_darwin(
+    monkeypatch: Any,
+) -> None:
+    def _fail_idle() -> float:
+        raise AssertionError("idle_fn should not be called when idle_threshold_seconds <= 0")
+
+    cfg = WorkerConfig(idle_threshold_seconds=0, game_process_blocklist=())
+    decision = evaluate_worker_readiness(
+        cfg,
+        idle_fn=_fail_idle,
+        games_fn=lambda _: [],
+        gpu_fn=lambda: None,
+    )
+    assert decision.can_run is True
+    assert decision.state == "idle_ready"
+    assert decision.reason == "Always-on worker ready (idle guard disabled)"
+
+    def _fail_run(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("subprocess.run should not be called on darwin or without nvidia-smi")
+
+    monkeypatch.setattr(idle_guard.subprocess, "run", _fail_run)
+    monkeypatch.setattr(idle_guard.sys, "platform", "darwin")
+    assert get_gpu_status() is None
+
+    monkeypatch.setattr(idle_guard.sys, "platform", "linux")
+    monkeypatch.setattr(idle_guard.shutil, "which", lambda _name: None)
+    assert get_gpu_status() is None

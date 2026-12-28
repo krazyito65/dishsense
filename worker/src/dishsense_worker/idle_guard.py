@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -92,6 +93,8 @@ def detect_running_games(blocklist: tuple[str, ...]) -> list[str]:
 
 def get_gpu_status() -> GpuStatus | None:
     """Query NVIDIA GPU utilization and free VRAM via nvidia-smi when available."""
+    if sys.platform == "darwin" or shutil.which("nvidia-smi") is None:
+        return None
     cmd = [
         "nvidia-smi",
         "--query-gpu=utilization.gpu,memory.used,memory.free",
@@ -149,7 +152,7 @@ def evaluate_worker_readiness(
     Notice: Active games and high GPU load block execution EVEN when `force_requested=True`
     (unless the operator explicitly passed `config.ignore_game_guard=True` locally).
     """
-    idle_seconds = idle_fn()
+    idle_seconds = idle_fn() if config.idle_threshold_seconds > 0 else 0.0
     running_games = tuple(games_fn(config.game_process_blocklist))
     gpu_status = gpu_fn()
 
@@ -200,11 +203,12 @@ def evaluate_worker_readiness(
             gpu_status=gpu_status,
         )
 
-    reason = (
-        "Manual Process Now override (GPU idle verified)"
-        if force_requested
-        else f"PC idle ({int(idle_seconds)}s) and GPU free"
-    )
+    if force_requested:
+        reason = "Manual Process Now override (GPU idle verified)"
+    elif config.idle_threshold_seconds <= 0:
+        reason = "Always-on worker ready (idle guard disabled)"
+    else:
+        reason = f"PC idle ({int(idle_seconds)}s) and GPU free"
     return ReadinessDecision(
         can_run=True,
         state="idle_ready",
