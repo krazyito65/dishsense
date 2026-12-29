@@ -22,7 +22,7 @@ const config: ExpoConfig = {
     versionCode: Number(process.env.EXPO_PUBLIC_ANDROID_VERSION_CODE || 1),
     adaptiveIcon: {
       foregroundImage: "./assets/adaptive-icon.png",
-      backgroundColor: "#0F766E",
+      backgroundColor: "#10756D",
     },
     permissions: [
       "CAMERA",

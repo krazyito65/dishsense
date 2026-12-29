@@ -3,7 +3,7 @@ import * as Notifications from "expo-notifications";
 import { Stack, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { MobileDisclaimerGate } from "../src/components/MobileDisclaimerGate";
 import { MobileSessionProvider, useMobileSession } from "../src/lib/mobileSessionContext";
 import { MobileThemeProvider, useMobileTheme } from "../src/lib/mobileThemeContext";
@@ -51,9 +51,11 @@ function RootNavigator() {
     return (
       <View style={[styles.centered, { backgroundColor: colors.canvas }]}>
         <StatusBar style={themeMode === "dark" ? "light" : "dark"} />
-        <View style={[styles.logoBadge, { backgroundColor: colors.tealSoft }]}>
-          <Text style={[styles.logoText, { color: colors.tealText }]}>DS</Text>
-        </View>
+        <Image
+          source={require("../assets/icon.png")}
+          style={styles.logoImage}
+          accessibilityLabel="DishSense logo"
+        />
         <Text style={[styles.brandTitle, { color: colors.textPrimary }]}>DishSense</Text>
         <Text style={[styles.brandSub, { color: colors.textMuted }]}>Opening your journal...</Text>
         <ActivityIndicator style={{ marginTop: 18 }} color={colors.teal} />
@@ -72,9 +74,11 @@ function RootNavigator() {
             { backgroundColor: colors.surface, borderColor: colors.border },
           ]}
         >
-          <View style={[styles.logoBadge, { backgroundColor: colors.tealSoft }]}>
-            <Text style={[styles.logoText, { color: colors.tealText }]}>DS</Text>
-          </View>
+          <Image
+            source={require("../assets/icon.png")}
+            style={styles.logoImage}
+            accessibilityLabel="DishSense logo"
+          />
           <Text style={[styles.gateTitle, { color: colors.textPrimary }]}>DishSense</Text>
           <Text style={[styles.gateSub, { color: colors.textSecondary }]}>
             A calm, everyday food and water journal that understands whole meals.
@@ -240,17 +244,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     padding: 20,
   },
-  logoBadge: {
-    width: 56,
-    height: 56,
+  logoImage: {
+    width: 60,
+    height: 60,
     borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  logoText: {
-    fontSize: 20,
-    fontWeight: "800",
-    letterSpacing: -0.5,
   },
   brandTitle: {
     marginTop: 14,

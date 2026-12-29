@@ -16,7 +16,6 @@ import {
   Shield,
   ShieldBan,
   Sun,
-  UtensilsCrossed,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { OAUTH_PROVIDER_REGISTRY } from "./auth/AuthProviderRegistry.js";
@@ -188,9 +187,11 @@ export function App() {
   if (!snapshot) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAF8F5] px-4 text-center dark:bg-[#141210]">
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-50 text-teal-700 shadow-xs dark:bg-teal-500/15 dark:text-teal-300">
-          <UtensilsCrossed className="h-6 w-6" />
-        </div>
+        <img
+          src="/logo.png"
+          alt="DishSense"
+          className="h-12 w-12 rounded-2xl object-cover shadow-xs"
+        />
         <h1 className="mt-4 text-lg font-bold tracking-tight text-stone-900 dark:text-stone-50">
           DishSense
         </h1>
@@ -217,12 +218,15 @@ export function App() {
     };
 
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAF8F5] px-4 text-center dark:bg-[#141210]">
-        <div className="soft-card w-full max-w-md rounded-3xl border border-stone-200 bg-white p-8 dark:border-stone-800 dark:bg-[#1E1B18]">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
-            <UtensilsCrossed className="h-6 w-6" />
-          </div>
-          <h1 className="mt-4 text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-50">
+      <div className="flex min-h-screen flex-col bg-[#FAF8F5] dark:bg-[#141210]">
+        <div className="flex flex-1 flex-col items-center justify-center px-4 py-8 text-center">
+          <div className="soft-card w-full max-w-md rounded-3xl border border-stone-200 bg-white p-8 dark:border-stone-800 dark:bg-[#1E1B18]">
+            <img
+              src="/logo.png"
+              alt="DishSense"
+              className="mx-auto h-12 w-12 rounded-2xl object-cover shadow-xs"
+            />
+            <h1 className="mt-4 text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-50">
             DishSense
           </h1>
           <p className="mt-2 text-sm text-stone-500 dark:text-stone-400">
@@ -300,15 +304,26 @@ export function App() {
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleToggleTheme}
-            className="mt-6 inline-flex items-center gap-1.5 text-xs text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200"
-          >
-            {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-            {theme === "light" ? "Switch to Dark" : "Switch to Light"}
-          </button>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-xs text-stone-500 dark:text-stone-400">
+              <button
+                type="button"
+                onClick={handleToggleTheme}
+                className="inline-flex items-center gap-1.5 hover:text-stone-800 dark:hover:text-stone-200"
+              >
+                {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+                {theme === "light" ? "Switch to Dark" : "Switch to Light"}
+              </button>
+              <span aria-hidden="true">·</span>
+              <a
+                href="/privacy"
+                className="underline decoration-stone-300 underline-offset-2 hover:text-stone-800 dark:decoration-stone-600 dark:hover:text-stone-200"
+              >
+                Privacy Policy
+              </a>
+            </div>
+          </div>
         </div>
+        <AppDisclaimerFooter />
       </div>
     );
   }
@@ -445,9 +460,11 @@ export function App() {
       {/* Desktop Left Sidebar */}
       <aside className="no-print sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-stone-200/80 bg-white px-4 py-6 lg:flex dark:border-stone-800 dark:bg-[#1A1714]">
         <div className="flex items-center gap-3 px-2">
-          <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-teal-700 text-white shadow-xs dark:bg-teal-600">
-            <UtensilsCrossed className="h-4.5 w-4.5" />
-          </div>
+          <img
+            src="/logo.png"
+            alt="DishSense"
+            className="h-9 w-9 rounded-2xl object-cover shadow-xs"
+          />
           <div>
             <div className="text-base font-bold leading-none tracking-tight text-stone-900 dark:text-stone-50">
               DishSense
@@ -584,9 +601,11 @@ export function App() {
         {/* Compact Mobile Top Header */}
         <header className="no-print sticky top-0 z-20 flex w-full items-center justify-between border-b border-stone-200/80 bg-white/95 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur lg:hidden dark:border-stone-800 dark:bg-[#1A1714]/95">
           <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-teal-700 text-white">
-              <UtensilsCrossed className="h-4 w-4" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="DishSense"
+              className="h-8 w-8 rounded-xl object-cover shadow-xs"
+            />
             <span className="text-sm font-bold text-stone-900 dark:text-stone-50">DishSense</span>
           </div>
           <div className="flex items-center gap-2">

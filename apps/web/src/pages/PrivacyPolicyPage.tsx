@@ -1,5 +1,5 @@
 import { CURRENT_DISCLAIMER_VERSION, DISCLAIMER_SECTIONS } from "@dishsense/shared";
-import { ArrowLeft, Moon, ShieldCheck, Sun, Trash2, UtensilsCrossed } from "lucide-react";
+import { ArrowLeft, Moon, ShieldCheck, Sun, Trash2 } from "lucide-react";
 import type { ThemeMode } from "../lib/theme.js";
 
 interface PrivacyPolicyPageProps {
@@ -16,9 +16,11 @@ export function PrivacyPolicyPage({ theme, onToggleTheme }: PrivacyPolicyPagePro
             href="/"
             className="inline-flex items-center gap-2.5 text-stone-900 dark:text-stone-50"
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-teal-700 text-white shadow-xs dark:bg-teal-600">
-              <UtensilsCrossed className="h-4.5 w-4.5" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="DishSense"
+              className="h-9 w-9 rounded-2xl object-cover shadow-xs"
+            />
             <div>
               <div className="text-sm font-bold leading-none">DishSense</div>
               <div className="mt-0.5 text-[11px] text-stone-400">Privacy &amp; Data Deletion</div>

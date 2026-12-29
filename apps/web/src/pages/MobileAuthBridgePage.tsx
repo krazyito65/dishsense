@@ -1,5 +1,5 @@
 import { getRedirectResult, GoogleAuthProvider, signInWithRedirect } from "firebase/auth";
-import { ArrowRight, CheckCircle2, Moon, Sun, UtensilsCrossed } from "lucide-react";
+import { ArrowRight, CheckCircle2, Moon, Sun } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatAuthError, getFirebaseServices, isFirebaseConfigured } from "../lib/firebase.js";
 import type { ThemeMode } from "../lib/theme.js";
@@ -228,13 +228,17 @@ export function MobileAuthBridgePage({ theme, onToggleTheme }: MobileAuthBridgeP
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAF8F5] px-4 text-center dark:bg-[#141210]">
       <div className="soft-card w-full max-w-md rounded-3xl border border-stone-200 bg-white p-8 dark:border-stone-800 dark:bg-[#1E1B18]">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
-          {callbackUrl ? (
+        {callbackUrl ? (
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
             <CheckCircle2 className="h-6 w-6" />
-          ) : (
-            <UtensilsCrossed className="h-6 w-6" />
-          )}
-        </div>
+          </div>
+        ) : (
+          <img
+            src="/logo.png"
+            alt="DishSense"
+            className="mx-auto h-12 w-12 rounded-2xl object-cover shadow-xs"
+          />
+        )}
         <h1 className="mt-4 text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-50">
           {callbackUrl
             ? "Returning to DishSense"
