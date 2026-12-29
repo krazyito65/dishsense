@@ -9,6 +9,7 @@ import {
   buildCalendarMonthGrid,
   buildDecadeYearGrid,
   buildDoctorReportModel,
+  buildCompletedCustomFoodEntry,
   CLINICAL_REPORT_DISCLAIMER_TEXT,
   collectDaysWithData,
   collectMonthsWithData,
@@ -42,6 +43,7 @@ import {
   getLocalHour,
   getMonthKey,
   resolveLoggedAtUtcForDay,
+  scaleNutrientProfile,
   GOAL_PRESETS,
   GoalHistoryEntrySchema,
   hasAcceptedCurrentDisclaimer,
@@ -1043,5 +1045,60 @@ describe("resolveLoggedAtUtcForDay", () => {
     const kolkata = resolveLoggedAtUtcForDay("2026-12-25", "Asia/Kolkata", nowUtc);
     expect(kolkata.endsWith("Z")).toBe(true);
     expect(getLocalDayKey(kolkata, "Asia/Kolkata")).toBe("2026-12-25");
+  });
+});
+
+describe("scaleNutrientProfile & buildCompletedCustomFoodEntry", () => {
+  it("scales all 10 nutrients cleanly across 0.5x, 1x, and 2x servings", () => {
+    const base = {
+      calories: 1354,
+      protein_g: 61.2,
+      carbs_g: 78.3,
+      fat_g: 92.4,
+      sodium_mg: 1140,
+      fiber_g: 13.0,
+      sugar_g: 13.0,
+      net_carbs_g: 65.3,
+      saturated_fat_g: 53.2,
+      cholesterol_mg: 317,
+    };
+    expect(scaleNutrientProfile(base, 0.5)).toMatchObject({
+      calories: 677,
+      protein_g: 30.6,
+      carbs_g: 39.2,
+      fiber_g: 6.5,
+      net_carbs_g: 32.7,
+      sodium_mg: 570,
+      cholesterol_mg: 159,
+    });
+    expect(scaleNutrientProfile(base, 1)).toEqual(base);
+    expect(scaleNutrientProfile(base, 2).calories).toBe(2708);
+
+    const entry = FoodEntrySchema.parse(
+      buildCompletedCustomFoodEntry({
+        id: "e-cf",
+        itemId: "i-cf",
+        mealSlot: "dinner",
+        servings: 2,
+        loggedAtUtc: "2026-12-27T18:00:00.000Z",
+        nowUtc: "2026-12-28T23:00:00.000Z",
+        food: {
+          id: "cf-pasta",
+          name: "Creamy Protein Pasta",
+          brand: "Homemade",
+          servingDescription: "1/4 batch",
+          nutrients: base,
+          createdAtUtc: "2026-12-28T20:00:00.000Z",
+          updatedAtUtc: "2026-12-28T20:00:00.000Z",
+        },
+      }),
+    );
+    expect(entry.status).toBe("completed");
+    expect(entry.forceProcess).toBe(false);
+    expect(entry.loggedAtUtc).toBe("2026-12-27T18:00:00.000Z");
+    expect(entry.items[0]?.source).toBe("custom");
+    expect(entry.items[0]?.sourceRef).toBe("cf-pasta");
+    expect(entry.items[0]?.portionDescription).toBe("2 × 1/4 batch");
+    expect(entry.totals.calories).toBe(2708);
   });
 });

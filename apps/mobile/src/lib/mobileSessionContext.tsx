@@ -2,6 +2,7 @@ import {
   CURRENT_DISCLAIMER_VERSION,
   nowUtcIso,
   type AccountDirectoryEntry,
+  type CustomFood,
   type EnrollmentConfig,
   type FoodEntry,
   type UserProfile,
@@ -43,6 +44,7 @@ interface MobileSessionValue {
   isAdmin: boolean;
   entries: FoodEntry[];
   waterLogs: WaterLog[];
+  customFoods: CustomFood[];
   workerStatus: WorkerStatus;
   refresh: () => Promise<void>;
   signIn: () => Promise<void>;
@@ -70,6 +72,7 @@ const MobileSessionContext = createContext<MobileSessionValue>({
   isAdmin: false,
   entries: [],
   waterLogs: [],
+  customFoods: [],
   workerStatus: OFFLINE_WORKER,
   refresh: async () => {},
   signIn: async () => {},
@@ -89,6 +92,7 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [entries, setEntries] = useState<FoodEntry[]>([]);
   const [waterLogs, setWaterLogs] = useState<WaterLog[]>([]);
+  const [customFoods, setCustomFoods] = useState<CustomFood[]>([]);
   const [workerStatus, setWorkerStatus] = useState<WorkerStatus>(OFFLINE_WORKER);
 
   const refreshSeqRef = useRef(0);
@@ -123,6 +127,7 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
         });
         setEntries(sample.entries);
         setWaterLogs(sample.waterLogs);
+        setCustomFoods(sample.customFoods);
         setWorkerStatus(sample.workerStatus);
         setAuthError(null);
         return;
@@ -140,6 +145,7 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
         setProfile(null);
         setEntries([]);
         setWaterLogs([]);
+        setCustomFoods([]);
         setWorkerStatus(OFFLINE_WORKER);
         return;
       }
@@ -172,6 +178,7 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
       setProfile(data.profile);
       setEntries(data.entries);
       setWaterLogs(data.waterLogs);
+      setCustomFoods(data.customFoods);
       setWorkerStatus(data.workerStatus);
       setAuthError(null);
 
@@ -250,6 +257,7 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
       isAdmin: isApprovedAdmin(account),
       entries,
       waterLogs,
+      customFoods,
       workerStatus,
       refresh,
       signIn,
@@ -266,6 +274,7 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
       profile,
       entries,
       waterLogs,
+      customFoods,
       workerStatus,
       refresh,
       signIn,

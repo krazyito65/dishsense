@@ -5,14 +5,15 @@ import {
   MOBILE_OAUTH_PROVIDERS,
   requestMobileAccountDeletion,
 } from "../../src/auth/mobileAuth";
-import { saveMobileUserProfile } from "../../src/lib/mobileClient";
+import { deleteMobileCustomFood, saveMobileUserProfile } from "../../src/lib/mobileClient";
 import { useMobileSession } from "../../src/lib/mobileSessionContext";
 import { useMobileTheme } from "../../src/lib/mobileThemeContext";
 
 export default function SettingsScreen() {
   const { mode, colors, setMode } = useMobileTheme();
-  const { account, profile, mode: appMode, refresh, signOut } = useMobileSession();
+  const { account, profile, customFoods, mode: appMode, refresh, signOut } = useMobileSession();
   const [selectedPreset, setSelectedPreset] = useState(GOAL_PRESETS[0]!.id);
+  const [confirmDeleteFoodId, setConfirmDeleteFoodId] = useState<string | null>(null);
   const [deleteText, setDeleteText] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -142,6 +143,84 @@ export default function SettingsScreen() {
             </Pressable>
           );
         })}
+      </View>
+
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: colors.surface, borderColor: colors.border },
+        ]}
+      >
+        <Text style={[styles.heading, { color: colors.textPrimary }]}>My Saved Foods</Text>
+        {customFoods.length === 0 ? (
+          <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+            No saved foods yet. Save any edited meal from the web app to reuse it instantly here.
+          </Text>
+        ) : (
+          customFoods.map((food) => (
+            <View
+              key={food.id}
+              style={[
+                styles.savedFoodRow,
+                { borderColor: colors.border, backgroundColor: colors.surfaceMuted },
+              ]}
+            >
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>{food.name}</Text>
+                <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                  {food.brand ? `${food.brand} · ` : ""}
+                  {food.servingDescription}
+                </Text>
+                <Text style={[styles.rowSub, { color: colors.textSecondary }]}>
+                  {Math.round(food.nutrients.calories)} calories · {food.nutrients.protein_g}g protein ·{" "}
+                  {Math.round(food.nutrients.sodium_mg).toLocaleString()} mg sodium
+                </Text>
+              </View>
+              {confirmDeleteFoodId === food.id ? (
+                <View style={{ flexDirection: "row", gap: 6 }}>
+                  <Pressable
+                    disabled={busy}
+                    onPress={async () => {
+                      setBusy(true);
+                      try {
+                        await deleteMobileCustomFood(food.id);
+                        setConfirmDeleteFoodId(null);
+                        await refresh();
+                        setMsg(`Deleted "${food.name}".`);
+                      } catch (err) {
+                        setMsg(err instanceof Error ? err.message : "Delete failed.");
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    style={[styles.savedDelConfirm, { backgroundColor: colors.rose }]}
+                  >
+                    <Text style={styles.deleteBtnText}>Delete?</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setConfirmDeleteFoodId(null)}
+                    style={[styles.savedDelBtn, { borderColor: colors.border }]}
+                  >
+                    <Text style={[styles.rowSub, { color: colors.textSecondary }]}>Cancel</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <Pressable
+                  disabled={busy}
+                  onPress={() => setConfirmDeleteFoodId(food.id)}
+                  style={[
+                    styles.savedDelBtn,
+                    { borderColor: colors.roseBorder, backgroundColor: colors.roseSoft },
+                  ]}
+                >
+                  <Text style={[styles.rowSub, { color: colors.roseText, fontWeight: "700" }]}>
+                    Delete
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          ))
+        )}
       </View>
 
       <View
@@ -305,5 +384,24 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   deleteBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 13 },
+  savedFoodRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 10,
+  },
+  savedDelBtn: {
+    borderRadius: 9,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  savedDelConfirm: {
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
   msg: { fontSize: 12, fontWeight: "600", textAlign: "center" },
 });

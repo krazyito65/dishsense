@@ -2,11 +2,26 @@ import {
   MAX_DISHES_PER_ENTRY,
   MAX_PHOTOS_PER_ENTRY,
   normalizeMealDishes,
+  resolveLoggedAtUtcForDay,
+  type CustomFood,
   type MealSlot,
 } from "@dishsense/shared";
-import { Barcode, Camera, Maximize2, Mic, Plus, Store, X, Zap } from "lucide-react";
+import {
+  Barcode,
+  Bookmark,
+  Camera,
+  Maximize2,
+  Mic,
+  Minus,
+  Plus,
+  Search,
+  Store,
+  Trash2,
+  X,
+  Zap,
+} from "lucide-react";
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
-import { queueMealEntry } from "../lib/dataClient.js";
+import { deleteCustomFood, logCustomFoodEntry, queueMealEntry } from "../lib/dataClient.js";
 import { PhotoLightbox } from "./PhotoLightbox.js";
 import { SlideOverDrawer } from "./SlideOverDrawer.js";
 
@@ -24,6 +39,10 @@ interface LogFoodDrawerProps {
   open: boolean;
   initialSlot: MealSlot;
   canForceProcess?: boolean;
+  customFoods?: CustomFood[];
+  selectedDay?: string;
+  todayKey?: string;
+  viewerTimeZone?: string;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }
@@ -39,6 +58,10 @@ export function LogFoodDrawer({
   open,
   initialSlot,
   canForceProcess = false,
+  customFoods = [],
+  selectedDay,
+  todayKey,
+  viewerTimeZone,
   onClose,
   onSaved,
 }: LogFoodDrawerProps) {
@@ -55,6 +78,58 @@ export function LogFoodDrawer({
   const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [savedSearch, setSavedSearch] = useState("");
+  const [savedServings, setSavedServings] = useState<Record<string, number>>({});
+  const [confirmDeleteFoodId, setConfirmDeleteFoodId] = useState<string | null>(null);
+
+  const filteredSavedFoods = savedSearch.trim()
+    ? customFoods.filter((f) =>
+        `${f.name} ${f.brand ?? ""} ${f.servingDescription}`
+          .toLowerCase()
+          .includes(savedSearch.trim().toLowerCase()),
+      )
+    : customFoods;
+
+  const adjustSavedServings = (id: string, delta: number) => {
+    setSavedServings((prev) => {
+      const current = prev[id] ?? 1;
+      const next = Math.min(10, Math.max(0.5, Math.round((current + delta) * 2) / 2));
+      return { ...prev, [id]: next };
+    });
+  };
+
+  const handleQuickLogSavedFood = async (food: CustomFood) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const servings = savedServings[food.id] ?? 1;
+      const loggedAtUtc =
+        selectedDay && viewerTimeZone
+          ? resolveLoggedAtUtcForDay(selectedDay, viewerTimeZone)
+          : undefined;
+      await logCustomFoodEntry({ food, mealSlot, servings, loggedAtUtc });
+      await onSaved();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not log saved food.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteSavedFood = async (id: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteCustomFood(id);
+      setConfirmDeleteFoodId(null);
+      await onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete saved food.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     const urls = photoFiles.map((file) => URL.createObjectURL(file));
@@ -206,6 +281,146 @@ export function LogFoodDrawer({
             ))}
           </div>
         </div>
+
+        {/* My Saved Foods Quick-Add & Delete */}
+        {customFoods.length > 0 && (
+          <div className="space-y-2.5 rounded-2xl border border-teal-200/80 bg-teal-50/40 p-3.5 dark:border-teal-500/25 dark:bg-teal-950/20">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-teal-900 dark:text-teal-200">
+                <Bookmark className="h-3.5 w-3.5" />
+                My Saved Foods
+              </div>
+              <span className="text-[11px] text-teal-800/70 dark:text-teal-300/70">
+                {selectedDay && todayKey && selectedDay !== todayKey
+                  ? `Instant log · ${selectedDay}`
+                  : "Instant log"}
+              </span>
+            </div>
+
+            {customFoods.length > 4 && (
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
+                <input
+                  type="text"
+                  value={savedSearch}
+                  onChange={(e) => setSavedSearch(e.target.value)}
+                  placeholder="Filter saved foods..."
+                  className="w-full rounded-xl border border-stone-200 bg-white py-1.5 pl-8 pr-3 text-xs text-stone-900 placeholder:text-stone-400 focus:border-teal-600 focus:outline-none dark:border-stone-700 dark:bg-stone-950 dark:text-stone-100"
+                />
+              </div>
+            )}
+
+            <div className="max-h-56 space-y-2 overflow-y-auto pr-0.5">
+              {filteredSavedFoods.length === 0 ? (
+                <p className="py-1 text-xs text-stone-500 dark:text-stone-400">
+                  No saved foods match &ldquo;{savedSearch}&rdquo;.
+                </p>
+              ) : (
+                filteredSavedFoods.map((food) => {
+                  const servings = savedServings[food.id] ?? 1;
+                  const cal = Math.round(food.nutrients.calories * servings);
+                  const protein = Math.round(food.nutrients.protein_g * servings * 10) / 10;
+                  const carbs = Math.round(food.nutrients.carbs_g * servings * 10) / 10;
+                  const sodium = Math.round(food.nutrients.sodium_mg * servings);
+                  return (
+                    <div
+                      key={food.id}
+                      className="space-y-2 rounded-xl border border-stone-200/90 bg-white p-2.5 dark:border-stone-800 dark:bg-stone-900"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-stone-900 dark:text-stone-100">
+                          {food.name}
+                        </div>
+                        <div className="text-[11px] text-stone-500 dark:text-stone-400">
+                          {food.brand ? `${food.brand} · ` : ""}
+                          {food.servingDescription}
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 tabular-nums text-[11px] text-stone-600 dark:text-stone-300">
+                          <span className="font-medium text-stone-800 dark:text-stone-100">
+                            {cal} calories
+                          </span>
+                          <span className="text-teal-700 dark:text-teal-300">
+                            {protein}g protein
+                          </span>
+                          <span>{carbs}g carbs</span>
+                          <span>{sodium.toLocaleString()} mg sodium</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-[#FAF8F5] p-0.5 dark:border-stone-700 dark:bg-stone-950">
+                          <button
+                            type="button"
+                            disabled={busy || servings <= 0.5}
+                            onClick={() => adjustSavedServings(food.id, -0.5)}
+                            aria-label={`Decrease servings for ${food.name}`}
+                            className="rounded-md p-1 text-stone-600 hover:bg-white disabled:opacity-40 dark:text-stone-300 dark:hover:bg-stone-800"
+                          >
+                            <Minus className="h-3 w-3" />
+                          </button>
+                          <span className="min-w-[2.5rem] text-center text-[11px] font-semibold tabular-nums text-stone-800 dark:text-stone-100">
+                            {servings}×
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy || servings >= 10}
+                            onClick={() => adjustSavedServings(food.id, 0.5)}
+                            aria-label={`Increase servings for ${food.name}`}
+                            className="rounded-md p-1 text-stone-600 hover:bg-white disabled:opacity-40 dark:text-stone-300 dark:hover:bg-stone-800"
+                          >
+                            <Plus className="h-3 w-3" />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {confirmDeleteFoodId === food.id ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleDeleteSavedFood(food.id)}
+                                className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                              >
+                                Delete?
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteFoodId(null)}
+                                className="rounded-lg border border-stone-200 px-2 py-1 text-[11px] text-stone-600 hover:bg-stone-100 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setConfirmDeleteFoodId(food.id)}
+                                aria-label={`Delete ${food.name} from My Saved Foods`}
+                                className="rounded-lg p-1.5 text-stone-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleQuickLogSavedFood(food)}
+                                className="rounded-lg bg-teal-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
+                              >
+                                Log
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Always-Visible Restaurant / Brand Input */}
         <div>

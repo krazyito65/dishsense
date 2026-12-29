@@ -1,4 +1,8 @@
-import { FoodEntrySchema, hasAcceptedCurrentDisclaimer } from "@dishsense/shared";
+import {
+  buildCompletedCustomFoodEntry,
+  FoodEntrySchema,
+  hasAcceptedCurrentDisclaimer,
+} from "@dishsense/shared";
 import { describe, expect, it } from "vitest";
 import { parseMobileAuthCallbackUrl } from "../src/auth/authCallback.js";
 import { MOBILE_OAUTH_PROVIDERS } from "../src/auth/providers.js";
@@ -183,5 +187,42 @@ describe("Mobile Payload & Media Helpers", () => {
     });
     const parsedSingle = FoodEntrySchema.parse(single);
     expect("dishes" in parsedSingle.rawInput).toBe(false);
+  });
+
+  it("builds a completed mobile quick-log entry from a saved custom food at 1.5x servings", () => {
+    const entry = buildCompletedCustomFoodEntry({
+      id: "cf-entry-1",
+      itemId: "cf-item-1",
+      mealSlot: "dinner",
+      servings: 1.5,
+      nowUtc: "2026-12-28T23:00:00.000Z",
+      food: {
+        id: "cf-1",
+        name: "Creamy Protein Pasta",
+        brand: "Homemade",
+        servingDescription: "1/4 batch",
+        nutrients: {
+          calories: 1000,
+          protein_g: 50,
+          carbs_g: 60,
+          fat_g: 40,
+          sodium_mg: 900,
+          fiber_g: 10,
+          sugar_g: 8,
+          net_carbs_g: 50,
+          saturated_fat_g: 18,
+          cholesterol_mg: 200,
+        },
+        createdAtUtc: "2026-12-28T20:00:00.000Z",
+        updatedAtUtc: "2026-12-28T20:00:00.000Z",
+      },
+    });
+    const parsed = FoodEntrySchema.parse(entry);
+    expect(parsed.status).toBe("completed");
+    expect(parsed.items[0]?.source).toBe("custom");
+    expect(parsed.items[0]?.portionDescription).toBe("1.5 × 1/4 batch");
+    expect(parsed.totals.calories).toBe(1500);
+    expect(parsed.totals.protein_g).toBe(75);
+    expect(parsed.totals.net_carbs_g).toBe(75);
   });
 });

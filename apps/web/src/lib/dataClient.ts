@@ -1,5 +1,6 @@
 import {
   assertUtcIso,
+  buildCompletedCustomFoodEntry,
   computeAuditTimestamps,
   CURRENT_DISCLAIMER_VERSION,
   diffMealEditForAudit,
@@ -1744,6 +1745,57 @@ export async function deleteCustomFood(customFoodId: string): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Sign in required.");
   await deleteDoc(doc(db, "users", uid, "customFoods", customFoodId));
+}
+
+export async function logCustomFoodEntry(params: {
+  food: CustomFood;
+  mealSlot: MealSlot;
+  servings: number;
+  loggedAtUtc?: string;
+}): Promise<FoodEntry> {
+  const entry = buildCompletedCustomFoodEntry({
+    id: crypto.randomUUID(),
+    itemId: crypto.randomUUID(),
+    food: params.food,
+    mealSlot: params.mealSlot,
+    servings: params.servings,
+    loggedAtUtc: params.loggedAtUtc ? assertUtcIso(params.loggedAtUtc, "loggedAtUtc") : undefined,
+  });
+
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    store.entries.unshift(entry);
+    saveDemoStore(store);
+    await recordAuditLog({
+      eventType: "meal_created",
+      entryId: entry.id,
+      summary: `Quick-logged ${params.servings}× ${params.food.name} (${params.mealSlot})`,
+      payload: {
+        mealSlot: params.mealSlot,
+        customFoodId: params.food.id,
+        servings: params.servings,
+        calories: entry.totals.calories,
+      },
+    });
+    return entry;
+  }
+
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await setDoc(doc(db, "users", uid, "entries", entry.id), entry);
+  await recordAuditLog({
+    eventType: "meal_created",
+    entryId: entry.id,
+    summary: `Quick-logged ${params.servings}× ${params.food.name} (${params.mealSlot})`,
+    payload: {
+      mealSlot: params.mealSlot,
+      customFoodId: params.food.id,
+      servings: params.servings,
+      calories: entry.totals.calories,
+    },
+  });
+  return entry;
 }
 
 export async function acceptCurrentDisclaimer(): Promise<{

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { UTC_ISO_REGEX } from "./time.js";
+import { nowUtcIso, UTC_ISO_REGEX } from "./time.js";
 
 export const UtcIsoSchema = z
   .string()
@@ -96,6 +96,79 @@ export function sumNutrientProfiles(profiles: readonly NutrientProfile[]): Nutri
     saturated_fat_g: Math.round(sum.saturated_fat_g * 10) / 10,
     cholesterol_mg: Math.round(sum.cholesterol_mg),
   };
+}
+
+export function scaleNutrientProfile(
+  profile: NutrientProfile,
+  multiplier: number,
+): NutrientProfile {
+  const factor = Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1;
+  const carbs = Math.round(profile.carbs_g * factor * 10) / 10;
+  const fiber = Math.round(profile.fiber_g * factor * 10) / 10;
+  return {
+    calories: Math.round(profile.calories * factor),
+    protein_g: Math.round(profile.protein_g * factor * 10) / 10,
+    carbs_g: carbs,
+    fat_g: Math.round(profile.fat_g * factor * 10) / 10,
+    sodium_mg: Math.round(profile.sodium_mg * factor),
+    fiber_g: fiber,
+    sugar_g: Math.round(profile.sugar_g * factor * 10) / 10,
+    net_carbs_g: Math.round(Math.max(0, carbs - fiber) * 10) / 10,
+    saturated_fat_g: Math.round(profile.saturated_fat_g * factor * 10) / 10,
+    cholesterol_mg: Math.round(profile.cholesterol_mg * factor),
+  };
+}
+
+export function buildCompletedCustomFoodEntry(params: {
+  id: string;
+  itemId: string;
+  food: CustomFood;
+  mealSlot: MealSlot;
+  servings?: number;
+  loggedAtUtc?: string;
+  nowUtc?: string;
+}): FoodEntry {
+  const servings =
+    params.servings !== undefined && Number.isFinite(params.servings) && params.servings > 0
+      ? Math.round(params.servings * 100) / 100
+      : 1;
+  const ts = params.nowUtc ?? nowUtcIso();
+  const loggedAt = params.loggedAtUtc ?? ts;
+  const nutrients = scaleNutrientProfile(params.food.nutrients, servings);
+  const portionDescription =
+    servings === 1
+      ? params.food.servingDescription
+      : `${servings} × ${params.food.servingDescription}`;
+  return stripUndefined({
+    id: params.id,
+    loggedAtUtc: loggedAt,
+    createdAtUtc: ts,
+    processedAtUtc: ts,
+    mealSlot: params.mealSlot,
+    status: "completed",
+    forceProcess: false,
+    rawInput: {
+      text: params.food.name,
+      restaurant: params.food.brand,
+      barcodes: [],
+      photoPaths: [],
+    },
+    clarifications: [],
+    items: [
+      {
+        id: params.itemId,
+        name: params.food.name,
+        restaurant: params.food.brand,
+        portionDescription,
+        source: "custom",
+        sourceRef: params.food.id,
+        confidence: 1,
+        nutrients,
+      },
+    ],
+    totals: nutrients,
+    userEdited: false,
+  });
 }
 
 export const GoalModeSchema = z.enum(["min_goal", "max_limit", "range", "track_only"]);

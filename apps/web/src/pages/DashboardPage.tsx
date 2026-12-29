@@ -13,6 +13,7 @@ import {
   shiftDayKey,
   sodiumMgToSaltGrams,
   todayLocalDayKey,
+  type CustomFood,
   type FoodEntry,
   type MealSlot,
   type MetricKey,
@@ -53,6 +54,7 @@ interface DashboardPageProps {
   isAdmin: boolean;
   entries: FoodEntry[];
   waterLogs: WaterLog[];
+  customFoods: CustomFood[];
   viewerTimeZone: string;
   selectedDay: string;
   onSelectDay: (dayKey: string) => void;
@@ -117,6 +119,7 @@ export function DashboardPage({
   isAdmin,
   entries,
   waterLogs,
+  customFoods,
   viewerTimeZone,
   selectedDay,
   onSelectDay,
@@ -789,6 +792,10 @@ export function DashboardPage({
         open={foodDrawerOpen}
         initialSlot={foodDrawerSlot}
         canForceProcess={isAdmin}
+        customFoods={customFoods}
+        selectedDay={selectedDay}
+        todayKey={todayKey}
+        viewerTimeZone={viewerTimeZone}
         onClose={() => setFoodDrawerOpen(false)}
         onSaved={onRefresh}
       />

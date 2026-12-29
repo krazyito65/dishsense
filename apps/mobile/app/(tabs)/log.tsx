@@ -3,6 +3,7 @@ import {
   MAX_PHOTOS_PER_ENTRY,
   normalizeMealDishes,
   type BarcodeAttachment,
+  type CustomFood,
   type MealSlot,
 } from "@dishsense/shared";
 import { AudioModule, RecordingPresets, useAudioRecorder } from "expo-audio";
@@ -30,13 +31,19 @@ import {
   removePhotoAt,
   updateBarcodeServings,
 } from "../../src/lib/entryPayloads";
-import { submitMobileMealEntry } from "../../src/lib/mobileClient";
+import {
+  deleteMobileCustomFood,
+  logMobileCustomFoodEntry,
+  submitMobileMealEntry,
+} from "../../src/lib/mobileClient";
 import { useMobileSession } from "../../src/lib/mobileSessionContext";
 import { useMobileTheme } from "../../src/lib/mobileThemeContext";
 
 export default function LogMealScreen() {
   const { colors } = useMobileTheme();
-  const { isAdmin: canForceProcess, refresh } = useMobileSession();
+  const { isAdmin: canForceProcess, customFoods, refresh } = useMobileSession();
+  const [savedServings, setSavedServings] = useState<Record<string, number>>({});
+  const [confirmDeleteFoodId, setConfirmDeleteFoodId] = useState<string | null>(null);
   const [dishes, setDishes] = useState<string[]>([""]);
   const [activeDishIndex, setActiveDishIndex] = useState(0);
   const [restaurant, setRestaurant] = useState("");
@@ -205,6 +212,44 @@ export default function LogMealScreen() {
     setScannerOpen(true);
   };
 
+  const adjustSavedServings = (id: string, delta: number) => {
+    setSavedServings((prev) => {
+      const current = prev[id] ?? 1;
+      const next = Math.min(10, Math.max(0.5, Math.round((current + delta) * 2) / 2));
+      return { ...prev, [id]: next };
+    });
+  };
+
+  const handleQuickLogSavedFood = async (food: CustomFood) => {
+    const servings = savedServings[food.id] ?? 1;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await logMobileCustomFoodEntry({ food, mealSlot, servings });
+      await refresh();
+      setFeedback(`Logged ${servings}× ${food.name} to ${mealSlot}.`);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Could not log saved food.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDeleteSavedFood = async (food: CustomFood) => {
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await deleteMobileCustomFood(food.id);
+      setConfirmDeleteFoodId(null);
+      await refresh();
+      setFeedback(`Deleted "${food.name}" from My Saved Foods.`);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Could not delete saved food.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSubmit = async (forceProcess: boolean) => {
     const { text, dishes: structuredDishes } = normalizeMealDishes(dishes);
     if (!text && barcodes.length === 0 && photoUris.length === 0 && !audioUri) {
@@ -307,6 +352,123 @@ export default function LogMealScreen() {
             );
           })}
         </View>
+
+        {customFoods.length > 0 && (
+          <View
+            style={[
+              styles.savedCard,
+              { backgroundColor: colors.tealSoft, borderColor: colors.border },
+            ]}
+          >
+            <View style={styles.savedHeader}>
+              <Text style={[styles.savedTitle, { color: colors.tealText }]}>
+                My Saved Foods
+              </Text>
+              <Text style={[styles.savedHint, { color: colors.textMuted }]}>
+                Instant log
+              </Text>
+            </View>
+            {customFoods.map((food) => {
+              const servings = savedServings[food.id] ?? 1;
+              const cal = Math.round(food.nutrients.calories * servings);
+              const protein = Math.round(food.nutrients.protein_g * servings * 10) / 10;
+              const carbs = Math.round(food.nutrients.carbs_g * servings * 10) / 10;
+              const sodium = Math.round(food.nutrients.sodium_mg * servings);
+              return (
+                <View
+                  key={food.id}
+                  style={[
+                    styles.savedItem,
+                    { backgroundColor: colors.surface, borderColor: colors.border },
+                  ]}
+                >
+                  <Text style={[styles.savedItemName, { color: colors.textPrimary }]}>
+                    {food.name}
+                  </Text>
+                  <Text style={[styles.savedItemSub, { color: colors.textMuted }]}>
+                    {food.brand ? `${food.brand} · ` : ""}
+                    {food.servingDescription}
+                  </Text>
+                  <Text style={[styles.savedItemMacros, { color: colors.textSecondary }]}>
+                    {cal} calories · {protein}g protein · {carbs}g carbs · {sodium.toLocaleString()} mg sodium
+                  </Text>
+                  <View style={styles.savedActionsRow}>
+                    <View
+                      style={[
+                        styles.savedStepper,
+                        { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+                      ]}
+                    >
+                      <Pressable
+                        disabled={submitting || servings <= 0.5}
+                        onPress={() => adjustSavedServings(food.id, -0.5)}
+                        style={styles.savedStepBtn}
+                      >
+                        <Text style={[styles.stepBtnText, { color: colors.textPrimary }]}>−</Text>
+                      </Pressable>
+                      <Text style={[styles.savedServingsText, { color: colors.textPrimary }]}>
+                        {servings}×
+                      </Text>
+                      <Pressable
+                        disabled={submitting || servings >= 10}
+                        onPress={() => adjustSavedServings(food.id, 0.5)}
+                        style={styles.savedStepBtn}
+                      >
+                        <Text style={[styles.stepBtnText, { color: colors.textPrimary }]}>+</Text>
+                      </Pressable>
+                    </View>
+                    <View style={styles.savedRightBtns}>
+                      {confirmDeleteFoodId === food.id ? (
+                        <>
+                          <Pressable
+                            disabled={submitting}
+                            onPress={() => void handleDeleteSavedFood(food)}
+                            style={[styles.savedDeleteConfirmBtn, { backgroundColor: colors.rose }]}
+                          >
+                            <Text style={styles.savedLogBtnText}>Delete?</Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() => setConfirmDeleteFoodId(null)}
+                            style={[
+                              styles.savedCancelBtn,
+                              { borderColor: colors.border, backgroundColor: colors.surfaceMuted },
+                            ]}
+                          >
+                            <Text style={[styles.savedCancelText, { color: colors.textSecondary }]}>
+                              Cancel
+                            </Text>
+                          </Pressable>
+                        </>
+                      ) : (
+                        <>
+                          <Pressable
+                            disabled={submitting}
+                            onPress={() => setConfirmDeleteFoodId(food.id)}
+                            style={[
+                              styles.savedDeleteBtn,
+                              { borderColor: colors.roseBorder, backgroundColor: colors.roseSoft },
+                            ]}
+                          >
+                            <Text style={[styles.savedDeleteText, { color: colors.roseText }]}>
+                              Delete
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            disabled={submitting}
+                            onPress={() => void handleQuickLogSavedFood(food)}
+                            style={[styles.savedLogBtn, { backgroundColor: colors.teal }]}
+                          >
+                            <Text style={styles.savedLogBtnText}>Log</Text>
+                          </Pressable>
+                        </>
+                      )}
+                    </View>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
 
         <View style={{ gap: 6 }}>
           <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
@@ -835,4 +997,75 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderRadius: 999,
   },
+  savedCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 12,
+    gap: 8,
+  },
+  savedHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  savedTitle: { fontSize: 13, fontWeight: "700" },
+  savedHint: { fontSize: 11, fontWeight: "500" },
+  savedItem: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 10,
+    gap: 3,
+  },
+  savedItemName: { fontSize: 13, fontWeight: "700" },
+  savedItemSub: { fontSize: 11 },
+  savedItemMacros: { fontSize: 11, marginTop: 2 },
+  savedActionsRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginTop: 6,
+    gap: 8,
+  },
+  savedStepper: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+    gap: 6,
+  },
+  savedStepBtn: {
+    width: 24,
+    height: 24,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  savedServingsText: { fontSize: 12, fontWeight: "700", minWidth: 28, textAlign: "center" },
+  savedRightBtns: { flexDirection: "row", alignItems: "center", gap: 6 },
+  savedDeleteBtn: {
+    borderRadius: 9,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  savedDeleteText: { fontSize: 12, fontWeight: "600" },
+  savedDeleteConfirmBtn: {
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  savedCancelBtn: {
+    borderRadius: 9,
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+  },
+  savedCancelText: { fontSize: 12, fontWeight: "600" },
+  savedLogBtn: {
+    borderRadius: 9,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  savedLogBtnText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
 });

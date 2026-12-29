@@ -188,10 +188,12 @@ def process_single_entry(
                 visual_observations = visual.visual_observations
                 if not effective_restaurant and visual.detected_restaurant:
                     effective_restaurant = visual.detected_restaurant.strip() or None
-                is_short_note = len(prompt_description.strip().split()) <= 6
+                is_short_generic_note = (
+                    len(prompt_description.strip().split()) <= 6 and len(dish_queries) <= 1
+                )
                 should_merge_visual = not parsed_text.is_receipt and (
                     not dish_queries
-                    or is_short_note
+                    or is_short_generic_note
                     or bool(visual.detected_restaurant)
                     or "receipt" in visual.photo_types
                     or "nutrition_label" in visual.photo_types
@@ -204,7 +206,7 @@ def process_single_entry(
                         if clean_vq and clean_vq.lower() not in seen_v:
                             seen_v.add(clean_vq.lower())
                             visual_clean.append(clean_vq)
-                    if visual_clean and visual.detected_restaurant and is_short_note:
+                    if visual_clean and visual.detected_restaurant and is_short_generic_note:
                         merged_q = list(visual_clean)
                         for q in dish_queries:
                             if q.lower() not in {m.lower() for m in merged_q}:

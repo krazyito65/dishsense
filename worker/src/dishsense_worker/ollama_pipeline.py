@@ -111,6 +111,13 @@ CRITICAL RULES:
      360 kcal, and ~250mg cholesterol BEFORE rice/beans/toppings; 3 large eggs alone are ~19g
      protein, 15g fat, and ~555mg cholesterol). NEVER let a small frozen burrito or dip reference
      override a loaded restaurant meal.
+   - HOMEMADE BATCH / RECIPE FRACTIONS: When the user scans multiple ingredient barcodes or lists
+     whole-pot recipe ingredients AND states a fraction eaten (e.g., "ate 1/4th of whole dish",
+     "1/3 of pot"), FIRST sum every ingredient's FULL-BATCH nutrients using standard package
+     weights when unspecified (`1 lb` = 454 g, `16 fl oz` = 473 mL, `1 box pasta` = 340 g,
+     `1/2 bar cream cheese` = 4 oz / 113 g), THEN divide ALL 10 nutrient fields — including
+     sodium_mg, protein_g, carbs_g, and fat_g — by the batch divisor (e.g., ÷ 4 for 1/4 dish)
+     before emitting the single dish. Never leave whole-pot sodium un-divided.
 5. WATER INTAKE: Do NOT add plain drinking water as an extra item alongside food, and NEVER
    create an item named `extracted_water_ml`. If the user mentions plain water (e.g., "with 20 oz
    water"), convert it to milliliters in `extracted_water_ml`. If the entry is a standalone bottled
@@ -141,10 +148,13 @@ CRITICAL RULES:
        double, corn vs. flour), cup size, visible sides/sauces, and portion sizes. ALWAYS trust
        explicit ingredient counts stated in the user's text (e.g., `2 slices Muenster cheese`,
        `3 slices ham`) even when stacked layers inside a sandwich, burger, wrap, or bowl are
-       partially hidden in the photo. Small street tacos on double mini corn tortillas with meat,
-       onion, and cilantro and NO cheese are ~200-240 kcal each (NOT 300+ kcal cheesy regular
-       tacos); thick bakery pastries are ~260-290 kcal each. Scale or adjust USDA references to
-       match what is visibly on the plate, and never omit visible tortillas, buns, or sides.
+       partially hidden in the photo. Small plain Mexican street tacos on double mini corn
+       tortillas with meat, onion, and cilantro and NO cheese or BBQ sauce are ~210-290 kcal,
+       ~1-2g sugar, and ~250-350mg sodium each (NEVER borrow BBQ pulled-pork sauce sugar or
+       sodium for carnitas, trompo, or al pastor tacos); thick bakery pastries are ~260-290 kcal
+       each. Do NOT add unmentioned background drinks, bottles, or cups when the user's text
+       already lists the exact dishes eaten. Scale or adjust USDA references to match what is
+       visibly on the plate, and never omit visible tortillas, buns, or sides.
    Return ONLY valid JSON matching the schema."""
 
 
@@ -224,8 +234,11 @@ VISION_PREPASS_PROMPT = (
     "with cilantro/onion/lime'), visible sides/cup sizes, verbatim Nutrition Facts numbers when "
     "a nutrition label is shown, and verbatim dish titles, ingredient lists, and printed calorie "
     "counts (e.g. 'Calories 125') when cafe menu signs, placards, or delivery-app menu "
-    "screenshots are shown. NEVER label foil-wrapped or paper-lined restaurant/takeout food as "
-    "'frozen' or 'packaged' unless retail packaging or a box is actually visible. "
+    "screenshots are shown. Focus ONLY on food and drinks on the main plate, tray, or bowl — "
+    "IGNORE background bottles, condiment/salsa containers, or drinks at the edge of the table "
+    "unless clearly foregrounded as part of the meal. NEVER label foil-wrapped or paper-lined "
+    "restaurant/takeout food as 'frozen' or 'packaged' unless retail packaging or a box is "
+    "actually visible. "
     "Return ONLY valid JSON matching the schema."
 )
 

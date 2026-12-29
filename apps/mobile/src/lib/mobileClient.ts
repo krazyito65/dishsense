@@ -1,5 +1,6 @@
 import {
   assertUtcIso,
+  buildCompletedCustomFoodEntry,
   computeAuditTimestamps,
   emptyNutrientProfile,
   getViewerTimeZone,
@@ -10,7 +11,9 @@ import {
   sumNutrientProfiles,
   todayLocalDayKey,
   type AuditEventType,
+  type CustomFood,
   type FoodEntry,
+  type MealSlot,
   type UserProfile,
   type WaterLog,
   type WorkerStatus,
@@ -45,6 +48,7 @@ export interface MobileJournalData {
   profile: UserProfile;
   entries: FoodEntry[];
   waterLogs: WaterLog[];
+  customFoods: CustomFood[];
   workerStatus: WorkerStatus;
 }
 
@@ -82,9 +86,10 @@ export async function loadMobileJournalData(
     };
   }
 
-  const [entriesSnap, waterSnap, workerSnap] = await Promise.all([
+  const [entriesSnap, waterSnap, customFoodsSnap, workerSnap] = await Promise.all([
     getDocs(query(collection(db, "users", uid, "entries"), orderBy("loggedAtUtc", "desc"))),
     getDocs(query(collection(db, "users", uid, "waterLogs"), orderBy("loggedAtUtc", "desc"))),
+    getDocs(collection(db, "users", uid, "customFoods")),
     getDoc(doc(db, "users", uid, "system", "worker")),
   ]);
 
@@ -94,6 +99,9 @@ export async function loadMobileJournalData(
   const waterLogs = waterSnap.docs.map(
     (d) => ({ id: d.id, ...(d.data() as Omit<WaterLog, "id">) }),
   );
+  const customFoods = customFoodsSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<CustomFood, "id">) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const workerStatus: WorkerStatus = workerSnap.exists()
     ? (workerSnap.data() as WorkerStatus)
     : {
@@ -105,7 +113,7 @@ export async function loadMobileJournalData(
         lastHeartbeatAtUtc: nowUtcIso(),
       };
 
-  return { profile, entries, waterLogs, workerStatus };
+  return { profile, entries, waterLogs, customFoods, workerStatus };
 }
 
 export async function saveMobileUserProfile(profile: UserProfile): Promise<void> {
@@ -387,6 +395,48 @@ export async function deleteMobileWater(waterLogId: string): Promise<void> {
   await deleteDoc(doc(db, "users", uid, "waterLogs", waterLogId));
 }
 
+export async function logMobileCustomFoodEntry(params: {
+  food: CustomFood;
+  mealSlot: MealSlot;
+  servings: number;
+  loggedAtUtc?: string;
+}): Promise<FoodEntry> {
+  const entry = buildCompletedCustomFoodEntry({
+    id: Crypto.randomUUID(),
+    itemId: Crypto.randomUUID(),
+    food: params.food,
+    mealSlot: params.mealSlot,
+    servings: params.servings,
+    loggedAtUtc: params.loggedAtUtc ? assertUtcIso(params.loggedAtUtc, "loggedAtUtc") : undefined,
+  });
+  if (isMobileFirebaseConfigured()) {
+    const { auth, db } = getMobileFirebaseServices();
+    const uid = auth.currentUser?.uid;
+    if (!uid) throw new Error("Sign in required.");
+    await setDoc(doc(db, "users", uid, "entries", entry.id), entry);
+    await recordMobileAuditLog({
+      eventType: "meal_created",
+      entryId: entry.id,
+      summary: `Quick-logged ${params.servings}× ${params.food.name} (${params.mealSlot})`,
+      payload: {
+        mealSlot: params.mealSlot,
+        customFoodId: params.food.id,
+        servings: params.servings,
+        calories: entry.totals.calories,
+      },
+    });
+  }
+  return entry;
+}
+
+export async function deleteMobileCustomFood(customFoodId: string): Promise<void> {
+  if (!isMobileFirebaseConfigured()) return;
+  const { auth, db } = getMobileFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await deleteDoc(doc(db, "users", uid, "customFoods", customFoodId));
+}
+
 export async function submitMobileClarification(
   entry: FoodEntry,
   questionId: string,
@@ -539,6 +589,28 @@ export function createSampleMobileJournalData(): MobileJournalData {
     waterLogs: [
       { id: "w1", loggedAtUtc: isoAt(today, "14", "00"), amountMl: 473.2, source: "quick_add" },
       { id: "w2", loggedAtUtc: isoAt(today, "17", "20"), amountMl: 473.2, source: "quick_add" },
+    ],
+    customFoods: [
+      {
+        id: "demo-cf-1",
+        name: "My Protein Shake",
+        brand: "Homemade",
+        servingDescription: "1 shaker bottle",
+        nutrients: {
+          calories: 160,
+          protein_g: 30,
+          carbs_g: 4,
+          fat_g: 2.5,
+          sodium_mg: 230,
+          fiber_g: 1,
+          sugar_g: 2,
+          net_carbs_g: 3,
+          saturated_fat_g: 1.5,
+          cholesterol_mg: 25,
+        },
+        createdAtUtc: isoAt(yesterday, "12", "00"),
+        updatedAtUtc: isoAt(yesterday, "12", "00"),
+      },
     ],
     workerStatus: {
       hostname: "demo-pc",

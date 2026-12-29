@@ -225,6 +225,10 @@ def search_local_usda(
                 if kw not in query_token_set and re.search(rf"\b{kw}\b", desc_lower):
                     score += 2.0
                     break
+            if ("barbecue" in desc_lower or "bbq" in desc_lower) and not (
+                {"bbq", "barbecue"} & query_token_set
+            ):
+                score += 4.0
             if is_single_token:
                 primary = tokens[0]
                 if desc_lower == primary or desc_lower.startswith(f"{primary},"):

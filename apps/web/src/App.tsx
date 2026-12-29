@@ -589,6 +589,7 @@ export function App() {
               isAdmin={isAdmin}
               entries={snapshot.entries}
               waterLogs={snapshot.waterLogs}
+              customFoods={snapshot.customFoods}
               viewerTimeZone={viewerTimeZone}
               selectedDay={selectedDay}
               onSelectDay={setSelectedDay}

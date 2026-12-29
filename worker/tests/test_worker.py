@@ -3986,3 +3986,122 @@ def test_idle_guard_skips_idle_probe_when_threshold_zero_and_skips_nvidia_on_dar
     monkeypatch.setattr(idle_guard.sys, "platform", "linux")
     monkeypatch.setattr(idle_guard.shutil, "which", lambda _name: None)
     assert get_gpu_status() is None
+
+
+def test_trompo_alias_bbq_usda_penalty_and_explicit_multi_dish_skips_vision_queries(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    import importlib.util
+
+    from dishsense_worker import daemon
+    from dishsense_worker.ollama_pipeline import VisualInspectionResult
+    from dishsense_worker.receipt_parser import _normalize_dish_query
+    from dishsense_worker.usda_local import search_local_usda
+
+    assert _normalize_dish_query("2 trompo tacos") == "2 pork tacos"
+
+    # BBQ sauce USDA penalty: plain pork must outrank pulled pork in barbecue sauce
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "build_usda_db.py"
+    spec = importlib.util.spec_from_file_location("build_usda_db", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    fndds_zip = tmp_path_helper_make_zip(
+        tmp_path,
+        {
+            "nutrient.csv": "id,nutrient_nbr,unit_name\n1008,208,KCAL\n1003,203,G\n",
+            "food.csv": (
+                "fdc_id,data_type,description,food_category_id\n"
+                "601,survey_fndds_food,Pulled pork in barbecue sauce,1\n"
+                "602,survey_fndds_food,Pork roasted,1\n"
+            ),
+            "food_nutrient.csv": (
+                "fdc_id,nutrient_id,amount\n"
+                "601,1008,220\n601,1003,14\n"
+                "602,1008,210\n602,1003,25\n"
+            ),
+            "food_portion.csv": (
+                "fdc_id,amount,measure_unit_id,portion_description,modifier,gram_weight\n"
+                "602,1,9999,1 serving,,100\n"
+            ),
+        },
+    )
+    out_db = tmp_path / "usda_bbq_test.db"
+    mod.build_usda_sqlite({"fndds": fndds_zip}, out_db)
+    hits = search_local_usda("pork", out_db, limit=5)
+    assert len(hits) == 2 and hits[0].name == "Pork roasted"
+
+    # Explicit multi-dish text ("2 trompo tacos\n2 carnitas tacos") keeps visual_observations
+    # while skipping speculative background vision dish_queries like "orange juice".
+    seen_queries: list[str] = []
+    seen_obs: list[str | None] = []
+
+    class FakeAnalyzer:
+        model = "gemma3:12b"
+        vision_model = "qwen3.5:9b"
+
+        def extract_visual_context(
+            self, _paths: list[Path], *, keep_alive: int | str = 0
+        ) -> VisualInspectionResult:
+            del keep_alive
+            return VisualInspectionResult(
+                photo_types=["plated_food"],
+                detected_restaurant=None,
+                dish_queries=["pulled pork tacos", "orange juice"],
+                visual_observations="4 small double-corn-tortilla street tacos.",
+            )
+
+        def analyze_meal(self, **kwargs: Any) -> MealAnalysisResponse:
+            seen_obs.append(kwargs.get("visual_observations"))
+            return MealAnalysisResponse(
+                items=[
+                    AnalyzedFoodItem(
+                        name="Trompo Tacos",
+                        restaurant=None,
+                        portion_description="2 street tacos",
+                        source="ollama_estimate",
+                        source_ref=None,
+                        confidence=0.8,
+                        nutrients=_req_nutrients(calories=470.0, protein_g=28.0, sodium_mg=580.0),
+                    )
+                ],
+                needs_clarification=False,
+                clarifications=[],
+                extracted_water_ml=None,
+                notes=None,
+            )
+
+    def fake_local_search(q: str, _db: Path, *, limit: int = 5) -> list[Any]:
+        del limit
+        seen_queries.append(q.lower())
+        return []
+
+    monkeypatch.setattr(daemon, "search_local_usda", fake_local_search)
+    monkeypatch.setattr(daemon, "search_branded_foods", lambda *_a, **_k: [])
+
+    def fake_dl(_remote: str, local: Path) -> None:
+        local.write_bytes(b"img")
+
+    cfg = WorkerConfig(usda_local_db_path=str(tmp_path / "missing.db"))
+    cache = NutritionCache(tmp_path / "cache.sqlite")
+    audit: dict[str, Any] = {}
+    daemon.process_single_entry(
+        {
+            "rawInput": {
+                "text": "2 trompo tacos\n2 carnitas tacos",
+                "barcodes": [],
+                "photoPaths": ["users/u/entries/e/photo_0.jpg"],
+            }
+        },
+        config=cfg,
+        analyzer=FakeAnalyzer(),  # type: ignore[arg-type]
+        cache=cache,
+        audit_out=audit,
+        download_blob_fn=fake_dl,
+    )
+    assert seen_obs == ["4 small double-corn-tortilla street tacos."]
+    assert "orange juice" not in seen_queries
+    assert "pulled pork tacos" not in seen_queries
+    assert "orange juice" not in [q.lower() for q in audit["dishQueries"]]
