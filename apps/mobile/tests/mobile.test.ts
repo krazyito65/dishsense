@@ -5,6 +5,10 @@ import {
 } from "@dishsense/shared";
 import { describe, expect, it } from "vitest";
 import { parseMobileAuthCallbackUrl } from "../src/auth/authCallback.js";
+import {
+  resolveMobileGoogleWebClientId,
+  runGoogleSignInWithFallback,
+} from "../src/auth/nativeGoogleSignIn.js";
 import { MOBILE_OAUTH_PROVIDERS } from "../src/auth/providers.js";
 import {
   applyClarificationAnswer,
@@ -224,5 +228,98 @@ describe("Mobile Payload & Media Helpers", () => {
     expect(parsed.totals.calories).toBe(1500);
     expect(parsed.totals.protein_g).toBe(75);
     expect(parsed.totals.net_carbs_g).toBe(75);
+  });
+
+  it("handles native Android Credential Manager sign-in with safe browser fallback", async () => {
+    expect(resolveMobileGoogleWebClientId(undefined)).toBeNull();
+    expect(resolveMobileGoogleWebClientId("   ")).toBeNull();
+    expect(resolveMobileGoogleWebClientId("your_web_client_id")).toBeNull();
+    expect(resolveMobileGoogleWebClientId(" 12345.apps.googleusercontent.com ")).toBe(
+      "12345.apps.googleusercontent.com",
+    );
+
+    // 1. Android native success skips browser bridge completely
+    let browserCalled = false;
+    let receivedToken = "";
+    const okOutcome = await runGoogleSignInWithFallback({
+      platform: "android",
+      webClientId: "12345.apps.googleusercontent.com",
+      nativeAvailable: true,
+      nativeSignIn: async () => ({ cancelled: false, idToken: "native.id.token" }),
+      completeWithIdToken: async (tok) => {
+        receivedToken = tok;
+      },
+      browserSignIn: async () => {
+        browserCalled = true;
+        return true;
+      },
+    });
+    expect(okOutcome).toEqual({ ok: true, cancelled: false, method: "native" });
+    expect(receivedToken).toBe("native.id.token");
+    expect(browserCalled).toBe(false);
+
+    // 2. User cancel does NOT bounce to browser
+    browserCalled = false;
+    const cancelOutcome = await runGoogleSignInWithFallback({
+      platform: "android",
+      webClientId: "12345.apps.googleusercontent.com",
+      nativeAvailable: true,
+      nativeSignIn: async () => ({ cancelled: true }),
+      completeWithIdToken: async () => {},
+      browserSignIn: async () => {
+        browserCalled = true;
+        return true;
+      },
+    });
+    expect(cancelOutcome).toEqual({ ok: false, cancelled: true, method: "native" });
+    expect(browserCalled).toBe(false);
+
+    // 3. Native error (e.g. missing SHA-1 / Play Services) falls back cleanly to browser bridge
+    let fallbackSeen = false;
+    const fallbackOutcome = await runGoogleSignInWithFallback({
+      platform: "android",
+      webClientId: "12345.apps.googleusercontent.com",
+      nativeAvailable: true,
+      nativeSignIn: async () => {
+        throw new Error("ERR_NO_CREDENTIAL");
+      },
+      completeWithIdToken: async () => {},
+      browserSignIn: async () => true,
+      onNativeFallback: () => {
+        fallbackSeen = true;
+      },
+    });
+    expect(fallbackSeen).toBe(true);
+    expect(fallbackOutcome).toEqual({ ok: true, cancelled: false, method: "browser" });
+
+    // 4. iOS or missing client ID goes straight to browser bridge
+    let nativeCalled = false;
+    const iosOutcome = await runGoogleSignInWithFallback({
+      platform: "ios",
+      webClientId: "12345.apps.googleusercontent.com",
+      nativeAvailable: true,
+      nativeSignIn: async () => {
+        nativeCalled = true;
+        return { cancelled: true };
+      },
+      completeWithIdToken: async () => {},
+      browserSignIn: async () => true,
+    });
+    expect(nativeCalled).toBe(false);
+    expect(iosOutcome).toEqual({ ok: true, cancelled: false, method: "browser" });
+
+    const missingIdOutcome = await runGoogleSignInWithFallback({
+      platform: "android",
+      webClientId: null,
+      nativeAvailable: true,
+      nativeSignIn: async () => {
+        nativeCalled = true;
+        return { cancelled: true };
+      },
+      completeWithIdToken: async () => {},
+      browserSignIn: async () => true,
+    });
+    expect(nativeCalled).toBe(false);
+    expect(missingIdOutcome).toEqual({ ok: true, cancelled: false, method: "browser" });
   });
 });

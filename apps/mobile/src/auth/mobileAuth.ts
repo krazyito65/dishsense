@@ -5,23 +5,42 @@ import {
   reauthenticateWithCredential,
   signInWithCredential,
 } from "firebase/auth";
+import { Platform } from "react-native";
+import {
+  clearNativeGoogleSignInState,
+  isNativeGoogleSignInAvailable,
+  signInNativeGoogle,
+} from "../../modules/google-credential-auth";
 import {
   getMobileApiBaseUrl,
   getMobileFirebaseServices,
   isMobileFirebaseConfigured,
 } from "../lib/firebaseMobile";
 import { parseMobileAuthCallbackUrl, type ParsedMobileAuthCallback } from "./authCallback";
+import {
+  resolveMobileGoogleWebClientId,
+  runGoogleSignInWithFallback,
+} from "./nativeGoogleSignIn";
 export { MOBILE_OAUTH_PROVIDERS, type MobileOAuthDescriptor } from "./providers";
 export { parseMobileAuthCallbackUrl, type ParsedMobileAuthCallback };
 
 WebBrowser.maybeCompleteAuthSession();
 
-export async function signInMobileWithGoogle(
-  mode: "signin" | "reauth" = "signin",
-): Promise<boolean> {
-  if (!isMobileFirebaseConfigured()) {
-    return true;
+async function completeFirebaseGoogleAuth(
+  mode: "signin" | "reauth",
+  idToken: string | null,
+  accessToken: string | null = null,
+): Promise<void> {
+  const credential = GoogleAuthProvider.credential(idToken, accessToken);
+  const { auth } = getMobileFirebaseServices();
+  if (mode === "reauth" && auth.currentUser) {
+    await reauthenticateWithCredential(auth.currentUser, credential);
+  } else {
+    await signInWithCredential(auth, credential);
   }
+}
+
+async function signInWithBrowserBridge(mode: "signin" | "reauth"): Promise<boolean> {
   const baseUrl = getMobileApiBaseUrl();
   if (!baseUrl) {
     throw new Error("Missing EXPO_PUBLIC_API_BASE_URL for mobile sign-in.");
@@ -41,15 +60,32 @@ export async function signInMobileWithGoogle(
   }
 
   const { idToken, accessToken } = parseMobileAuthCallbackUrl(result.url, state);
-  const credential = GoogleAuthProvider.credential(idToken ?? null, accessToken ?? null);
-  const { auth } = getMobileFirebaseServices();
-
-  if (mode === "reauth" && auth.currentUser) {
-    await reauthenticateWithCredential(auth.currentUser, credential);
-  } else {
-    await signInWithCredential(auth, credential);
-  }
+  await completeFirebaseGoogleAuth(mode, idToken ?? null, accessToken ?? null);
   return true;
+}
+
+export async function signInMobileWithGoogle(
+  mode: "signin" | "reauth" = "signin",
+): Promise<boolean> {
+  if (!isMobileFirebaseConfigured()) {
+    return true;
+  }
+
+  const outcome = await runGoogleSignInWithFallback({
+    platform: Platform.OS,
+    webClientId: resolveMobileGoogleWebClientId(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID),
+    nativeAvailable: isNativeGoogleSignInAvailable(),
+    nativeSignIn: signInNativeGoogle,
+    completeWithIdToken: (idToken) => completeFirebaseGoogleAuth(mode, idToken),
+    browserSignIn: () => signInWithBrowserBridge(mode),
+    onNativeFallback: (err) => {
+      console.warn(
+        "[DishSense] Native Google Sign-In unavailable; falling back to browser OAuth:",
+        err,
+      );
+    },
+  });
+  return outcome.ok;
 }
 
 export async function signOutMobileAccount(): Promise<void> {
@@ -57,6 +93,7 @@ export async function signOutMobileAccount(): Promise<void> {
     return;
   }
   const { auth } = getMobileFirebaseServices();
+  await clearNativeGoogleSignInState();
   await auth.signOut();
 }
 
