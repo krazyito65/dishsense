@@ -91,9 +91,15 @@ export function PrivacyPolicyPage({ theme, onToggleTheme }: PrivacyPolicyPagePro
                   that you choose to submit.
                 </li>
                 <li>
-                  <strong>Optional Media:</strong> Meal photos and voice memos uploaded when you
-                  explicitly capture or attach them. Voice memos are deleted after transcription
-                  when configured on the processing worker.
+                  <strong>Optional Media:</strong> Up to 8 meal photos per entry and voice memos
+                  uploaded when you explicitly capture or attach them. Receipt text is scrubbed of
+                  personal and payment information before AI processing, and voice memos are
+                  deleted after transcription/analysis in both Cloud AI and local worker modes.
+                </li>
+                <li>
+                  <strong>Push Notification Tokens (Mobile):</strong> Expo / Firebase Cloud
+                  Messaging device tokens stored privately under your account only if you enable
+                  mobile notifications (such as meal clarification alerts).
                 </li>
                 <li>
                   <strong>Preferences &amp; Goals:</strong> Selected daily nutrition targets,
@@ -120,9 +126,15 @@ export function PrivacyPolicyPage({ theme, onToggleTheme }: PrivacyPolicyPagePro
                 Your data is used solely to store your personal journal, compute nutrition
                 summaries, and display reports you request. DishSense does{" "}
                 <strong>not</strong> display ads, sell personal data, or share user health logs
-                with data brokers or third-party marketers. Meal analysis runs using the
-                instance&apos;s configured local AI worker alongside nutrition lookup sources
-                (such as USDA FoodData Central and Open Food Facts).
+                with data brokers or third-party marketers. Depending on the instance&apos;s active
+                AI mode, meal descriptions, dish/restaurant names, and uploaded meal photos or
+                audio (with receipt personal/payment information scrubbed beforehand) are processed
+                either by the instance&apos;s <strong>local AI worker (Ollama/Whisper)</strong> or
+                via <strong>Google&apos;s Gemini API</strong> through Firebase Cloud Functions,
+                alongside optional PII-safe web/menu lookup (Google Search grounding or configured
+                search providers such as Tavily, Brave, or SearXNG using only generic dish and
+                restaurant names) and nutrition lookup sources (USDA FoodData Central and Open
+                Food Facts).
               </p>
             </section>
 
@@ -139,9 +151,11 @@ export function PrivacyPolicyPage({ theme, onToggleTheme }: PrivacyPolicyPagePro
               <p>
                 Within the app&apos;s security rules and Admin panel, in-app administrators manage
                 enrollment and account moderation without access to other users&apos; meals, water
-                logs, photos, or goals. However, <strong>DishSense is not end-to-end encrypted</strong>
-                : the instance operator (the Firebase project owner and local AI worker host) has
-                backend infrastructure access and{" "}
+                logs, photos, or goals. When Cloud AI mode is active, meal inputs submitted for
+                nutrition estimation are sent to Google&apos;s Gemini API strictly to provide app
+                functionality. However, <strong>DishSense is not end-to-end encrypted</strong>: the
+                instance operator (the Firebase project owner and configured AI backend/worker host)
+                has backend infrastructure access and{" "}
                 <strong>
                   may inspect stored logs, uploaded media, or 90-day activity logs for
                   troubleshooting, debugging, and improving meal-analysis accuracy
@@ -192,9 +206,9 @@ export function PrivacyPolicyPage({ theme, onToggleTheme }: PrivacyPolicyPagePro
               </ol>
               <p className="mt-2 text-xs leading-relaxed text-rose-950/90 dark:text-rose-100/90">
                 Deletion runs immediately and permanently wipes your food entries, water logs,
-                saved custom foods, activity logs, uploaded meal photos and audio files, active
-                Share Links, account directory record, and Firebase Authentication account. No
-                backup copies are retained after deletion completes.
+                saved custom foods, activity logs, push notification tokens, uploaded meal photos
+                and audio files, active Share Links, account directory record, and Firebase
+                Authentication account. No backup copies are retained after deletion completes.
               </p>
             </section>
 

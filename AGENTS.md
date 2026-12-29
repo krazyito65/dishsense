@@ -18,6 +18,7 @@
 8. **Zero Personal Data in Git:** Never commit personal names, emails, project IDs, API keys, or `.env` / `service-account*.json` files. Run `npm run check:secrets` before committing.
 9. **Apache-2.0 & 3-Layer Disclaimers:** Preserve `LICENSE` (`Apache-2.0`), `NOTICE`, `DISCLAIMER.md`, first-login consent gates (`disclaimerAcceptedVersion` + `disclaimerAcceptedAtUtc`), and the clinical/non-HIPAA/no-security-guarantee banner on `/share/:token` and printable Doctor PDF reports.
 10. **No Weight Tracking & Plain-English Macro Labels:** Never add body-weight logging or tracking (the Mifflin-St Jeor target calculator is strictly ephemeral). Spell out macro names and units in UI cards, pills, and headers (`calories`, `protein`, `carbs`, `fat`, `saturated fat`, `cholesterol`, `sodium`, `Weekday`, `Weekend`) rather than abbreviations (`P`, `C`, `F`, `Na`, `Cal`, `kcal`, `Sat Fat`, `Chol`, `wd`, `we`).
+11. **Keep Docs & Privacy Disclosures Current:** Whenever changing user-facing features, AI/third-party data flows (Cloud Gemini, local Ollama, web search grounding, OAuth, push notifications, storage retention, or deletion), or setup/deploy flows, proactively check and update `README.md`, `AGENTS.md`, `apps/web/src/pages/PrivacyPolicyPage.tsx`, and `packages/shared/src/disclaimer.ts` (and flag if Play Store Data Safety or `CURRENT_DISCLAIMER_VERSION` needs updating).
 
 ## Preferred Workflow (Antigravity CLI & Generic Agents)
 - For multi-file architectural changes, align via `/plan` before editing.

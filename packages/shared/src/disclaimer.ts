@@ -21,7 +21,7 @@ export const DISCLAIMER_SECTIONS: readonly DisclaimerSection[] = [
   {
     id: "ai_accuracy",
     title: "AI & Nutrition Estimate Limitations",
-    body: "Macros, calories, carbs, protein, and sodium/salt values are generated using local AI models (Ollama), speech-to-text (Whisper), community barcode catalogs (Open Food Facts), and reference tables (USDA). Outputs can hallucinate, misjudge portions, or omit allergens—always verify critical values independently.",
+    body: "Macros, calories, carbs, protein, and sodium/salt values are generated using AI models (cloud Gemini or local Ollama), speech-to-text, optional web menu lookups, community barcode catalogs (Open Food Facts), and reference tables (USDA). Outputs can hallucinate, misjudge portions, or omit allergens—always verify critical values independently.",
   },
   {
     id: "not_hipaa",
