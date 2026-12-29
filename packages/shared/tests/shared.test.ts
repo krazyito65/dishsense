@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   AccountDirectoryEntrySchema,
+  AiBackendConfigSchema,
   aggregateByLocalDay,
+  DEFAULT_AI_BACKEND_CONFIG,
+  estimateGeminiCostUsd,
+  GEMINI_MODEL_PRICING_PER_1M,
+  normalizeGeminiThinkingLevel,
   ALL_FOOD_METRIC_KEYS,
   AUDIT_LOG_RETENTION_DAYS,
   AuditLogEventSchema,
@@ -1100,5 +1105,71 @@ describe("scaleNutrientProfile & buildCompletedCustomFoodEntry", () => {
     expect(entry.items[0]?.sourceRef).toBe("cf-pasta");
     expect(entry.items[0]?.portionDescription).toBe("2 × 1/4 batch");
     expect(entry.totals.calories).toBe(2708);
+  });
+});
+
+describe("AI Backend Config, Gemini Pricing & Sources", () => {
+  it("validates AiBackendConfigSchema, normalizes Neon minimal thinking, and calculates cost", () => {
+    const cfg = AiBackendConfigSchema.parse({
+      updatedAtUtc: "2026-12-28T20:00:00.000Z",
+    });
+    expect(cfg.mode).toBe(DEFAULT_AI_BACKEND_CONFIG.mode);
+    expect(cfg.geminiModel).toBe("gemini-helium");
+    expect(cfg.geminiThinkingLevel).toBe("low");
+    expect(cfg.enableGoogleSearchGrounding).toBe(true);
+
+    expect(normalizeGeminiThinkingLevel("gemini-4-neon", "minimal")).toBe("low");
+    expect(normalizeGeminiThinkingLevel("gemini-4-neon", "medium")).toBe("medium");
+    expect(normalizeGeminiThinkingLevel("gemini-helium", "minimal")).toBe("minimal");
+    expect(normalizeGeminiThinkingLevel("gemini-2.5-flash", "minimal")).toBe("minimal");
+
+    expect(GEMINI_MODEL_PRICING_PER_1M["gemini-helium"].input).toBe(1.5);
+    expect(GEMINI_MODEL_PRICING_PER_1M["gemini-4-neon"].output).toBe(15);
+
+    // 4000 prompt tokens (1000 cached), 500 output + 300 thought tokens on gemini-helium
+    const costHelium = estimateGeminiCostUsd("gemini-helium", {
+      promptTokens: 4000,
+      cachedPromptTokens: 1000,
+      outputTokens: 500,
+      thoughtTokens: 300,
+    });
+    // (3000 * 1.5 + 1000 * 0.075 + 800 * 7.5) / 1e6 = (4500 + 75 + 6000) / 1e6 = 0.010575
+    expect(costHelium).toBe(0.010575);
+
+    const costNeon = estimateGeminiCostUsd("gemini-4-neon", {
+      promptTokens: 4000,
+      outputTokens: 500,
+      thoughtTokens: 500,
+    });
+    // (4000 * 3 + 1000 * 15) / 1e6 = 0.027
+    expect(costNeon).toBe(0.027);
+
+    const entry = FoodEntrySchema.parse(
+      makeEntry({
+        items: [
+          {
+            id: "i-gem",
+            name: "Street Tacos",
+            portionDescription: "2 tacos",
+            source: "gemini_estimate",
+            confidence: 0.85,
+            nutrients: emptyNutrientProfile(),
+          },
+        ],
+      }),
+    );
+    expect(entry.items[0]?.source).toBe("gemini_estimate");
+
+    const audit = AuditLogEventSchema.parse({
+      id: "a-gem",
+      entryId: "e-gem",
+      eventType: "ai_processed",
+      actor: "cloud_gemini",
+      createdAtUtc: "2026-12-28T20:00:00.000Z",
+      expiresAtUtc: "2027-03-28T20:00:00.000Z",
+      summary: "Cloud Gemini completed",
+      payload: { model: "gemini-helium" },
+    });
+    expect(audit.actor).toBe("cloud_gemini");
   });
 });

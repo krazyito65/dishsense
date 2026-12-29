@@ -1,12 +1,19 @@
 import {
+  DEFAULT_AI_BACKEND_CONFIG,
   formatLocalDateTime,
+  normalizeGeminiThinkingLevel,
   type AccountDirectoryEntry,
+  type AiBackendMode,
   type EnrollmentMode,
+  type GeminiModelId,
+  type GeminiThinkingLevel,
   type UserRole,
 } from "@dishsense/shared";
 import {
   Ban,
   CheckCircle2,
+  Cloud,
+  Cpu,
   Lock,
   RefreshCw,
   Shield,
@@ -50,19 +57,37 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
   const [wipeOnBan, setWipeOnBan] = useState(false);
   const [skipUserEdited, setSkipUserEdited] = useState(true);
   const [confirmBackfill, setConfirmBackfill] = useState(false);
+  const [aiMode, setAiMode] = useState<AiBackendMode>(DEFAULT_AI_BACKEND_CONFIG.mode);
+  const [aiModel, setAiModel] = useState<GeminiModelId>(DEFAULT_AI_BACKEND_CONFIG.geminiModel);
+  const [aiThinkingLevel, setAiThinkingLevel] = useState<GeminiThinkingLevel>(
+    DEFAULT_AI_BACKEND_CONFIG.geminiThinkingLevel,
+  );
+  const [aiGoogleSearch, setAiGoogleSearch] = useState<boolean>(
+    DEFAULT_AI_BACKEND_CONFIG.enableGoogleSearchGrounding,
+  );
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const syncAiBackendForm = useCallback((data: AdminOverviewPayload) => {
+    const cfg = data.aiBackend;
+    if (!cfg) return;
+    setAiMode(cfg.mode);
+    setAiModel(cfg.geminiModel);
+    setAiThinkingLevel(normalizeGeminiThinkingLevel(cfg.geminiModel, cfg.geminiThinkingLevel));
+    setAiGoogleSearch(cfg.enableGoogleSearchGrounding);
+  }, []);
 
   const loadOverview = useCallback(async () => {
     try {
       const next = await invokeAdminAction({ action: "get_overview" });
       setOverview(next);
+      syncAiBackendForm(next);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load admin overview.");
     }
-  }, []);
+  }, [syncAiBackendForm]);
 
   useEffect(() => {
     void loadOverview();
@@ -75,7 +100,11 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
     try {
       const next = await invokeAdminAction(action);
       setOverview(next);
+      syncAiBackendForm(next);
       setMsg(successText);
+      if (action.action === "set_ai_backend" && onRefresh) {
+        await onRefresh();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Action failed.");
     } finally {
@@ -222,6 +251,173 @@ export function AdminPage({ currentUid, viewerTimeZone, onRefresh }: AdminPagePr
               </button>
             );
           })}
+        </div>
+      </section>
+
+      {/* AI Processing Backend Toggle */}
+      <section className="soft-card min-w-0 space-y-4 rounded-3xl border border-stone-200/80 bg-white p-4 sm:p-6 dark:border-stone-800 dark:bg-[#1E1B18]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {aiMode === "cloud_gemini" ? (
+              <Cloud className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+            ) : (
+              <Cpu className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+            )}
+            <h2 className="text-base font-semibold text-stone-900 dark:text-stone-50">
+              AI Processing Backend
+            </h2>
+          </div>
+          {overview.aiBackend && (
+            <span className="text-[11px] text-stone-400">
+              Updated {formatLocalDateTime(overview.aiBackend.updatedAtUtc, viewerTimeZone)}
+            </span>
+          )}
+        </div>
+
+        <p className="text-xs text-stone-500 dark:text-stone-400">
+          Switch between your always-on Mac mini / PC local worker and Firebase Blaze Cloud
+          Gemini anytime. Switching back to Local Worker hands processing straight back with no
+          restart required.
+        </p>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          {(
+            [
+              {
+                mode: "local_worker" as AiBackendMode,
+                title: "Local Worker (Mac mini / PC)",
+                desc: "Free, private local Ollama + USDA database. Cloud function stands down automatically.",
+                icon: Cpu,
+              },
+              {
+                mode: "cloud_gemini" as AiBackendMode,
+                title: "Blaze Cloud (Gemini API)",
+                desc: "Instant cloud analysis via Gemini API key stored in Firebase Secret Manager. Local worker pauses automatically.",
+                icon: Cloud,
+              },
+            ] as const
+          ).map((opt) => {
+            const Icon = opt.icon;
+            const selected = aiMode === opt.mode;
+            const isActive = (overview.aiBackend?.mode ?? "local_worker") === opt.mode;
+            return (
+              <button
+                key={opt.mode}
+                type="button"
+                disabled={busy}
+                onClick={() => setAiMode(opt.mode)}
+                className={`rounded-2xl border p-4 text-left transition-colors ${
+                  selected
+                    ? "border-teal-600 bg-teal-50/70 dark:border-teal-500 dark:bg-teal-500/15"
+                    : "border-stone-200 bg-[#FAF8F5] hover:border-stone-300 dark:border-stone-700 dark:bg-[#24201C]"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-stone-900 dark:text-stone-50">
+                    <Icon className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
+                    {opt.title}
+                  </span>
+                  {isActive && (
+                    <span className="rounded-full bg-teal-700 px-2 py-0.5 text-[10px] font-semibold text-white dark:bg-teal-500 dark:text-stone-950">
+                      Active
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">{opt.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid gap-3 rounded-2xl border border-stone-200/80 bg-[#FAF8F5] p-4 sm:grid-cols-2 dark:border-stone-800 dark:bg-[#24201C]">
+          <div>
+            <label
+              htmlFor="admin-gemini-model"
+              className="mb-1 block text-xs font-medium text-stone-600 dark:text-stone-300"
+            >
+              Cloud Gemini Model
+            </label>
+            <select
+              id="admin-gemini-model"
+              value={aiModel}
+              disabled={busy}
+              onChange={(e) => {
+                const nextModel = e.target.value as GeminiModelId;
+                setAiModel(nextModel);
+                setAiThinkingLevel((curr) => normalizeGeminiThinkingLevel(nextModel, curr));
+              }}
+              className="w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs text-stone-800 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
+            >
+              <option value="gemini-helium">
+                Gemini Helium (gemini-helium) — Fast &amp; balanced (~$1.50–$3/mo)
+              </option>
+              <option value="gemini-4-neon">
+                Gemini 4 Neon (gemini-4-neon) — Frontier reasoning (~$3–$7/mo)
+              </option>
+              <option value="gemini-2.5-flash">
+                Gemini 2.5 Flash (gemini-2.5-flash) — Ultra low cost (&lt;$1/mo)
+              </option>
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="admin-gemini-thinking"
+              className="mb-1 block text-xs font-medium text-stone-600 dark:text-stone-300"
+            >
+              Thinking Level
+            </label>
+            <select
+              id="admin-gemini-thinking"
+              value={aiThinkingLevel}
+              disabled={busy}
+              onChange={(e) => setAiThinkingLevel(e.target.value as GeminiThinkingLevel)}
+              className="w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs text-stone-800 dark:border-stone-700 dark:bg-stone-950 dark:text-white"
+            >
+              <option value="minimal" disabled={aiModel === "gemini-4-neon"}>
+                Minimal{aiModel === "gemini-4-neon" ? " (not supported on Neon)" : ""}
+              </option>
+              <option value="low">Low (Recommended)</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </div>
+
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-stone-700 sm:col-span-2 dark:text-stone-200">
+            <input
+              type="checkbox"
+              checked={aiGoogleSearch}
+              disabled={busy}
+              onChange={(e) => setAiGoogleSearch(e.target.checked)}
+              className="accent-teal-700"
+            />
+            Use Google Search grounding for restaurant meals (only when no barcode or saved food
+            matches)
+          </label>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void runAction(
+                {
+                  action: "set_ai_backend",
+                  mode: aiMode,
+                  geminiModel: aiModel,
+                  geminiThinkingLevel: normalizeGeminiThinkingLevel(aiModel, aiThinkingLevel),
+                  enableGoogleSearchGrounding: aiGoogleSearch,
+                },
+                aiMode === "cloud_gemini"
+                  ? `Switched AI backend to Blaze Cloud (${aiModel}, ${normalizeGeminiThinkingLevel(aiModel, aiThinkingLevel)}).`
+                  : "Switched AI backend back to Local Worker (Mac mini / PC).",
+              )
+            }
+            className="rounded-xl bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
+          >
+            Save AI Backend Settings
+          </button>
         </div>
       </section>
 

@@ -52,6 +52,7 @@ import {
 interface DashboardPageProps {
   profile: UserProfile;
   isAdmin: boolean;
+  isCloudMode?: boolean;
   entries: FoodEntry[];
   waterLogs: WaterLog[];
   customFoods: CustomFood[];
@@ -117,6 +118,7 @@ function friendlySourceLabel(source: string): string {
 export function DashboardPage({
   profile,
   isAdmin,
+  isCloudMode = false,
   entries,
   waterLogs,
   customFoods,
@@ -578,13 +580,17 @@ export function DashboardPage({
                               {entry.status === "queued" && !entry.forceProcess && (
                                 <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-medium text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
                                   <Sparkles className="h-2.5 w-2.5" />
-                                  Saved · Analyzing on your PC
+                                  {isCloudMode
+                                    ? "Saved · Analyzing in cloud"
+                                    : "Saved · Analyzing on your PC"}
                                 </span>
                               )}
                               {entry.status === "processing" && (
                                 <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
                                   <Sparkles className="h-2.5 w-2.5 animate-pulse" />
-                                  Analyzing on your PC...
+                                  {isCloudMode
+                                    ? "Analyzing in cloud..."
+                                    : "Analyzing on your PC..."}
                                 </span>
                               )}
                               {entry.status === "needs_clarification" && (
@@ -601,7 +607,7 @@ export function DashboardPage({
                           </div>
 
                           <div className="flex shrink-0 items-center gap-1">
-                            {isAdmin && entry.status === "queued" && !entry.forceProcess && (
+                            {isAdmin && !isCloudMode && entry.status === "queued" && !entry.forceProcess && (
                               <button
                                 type="button"
                                 onClick={async () => {
@@ -627,7 +633,7 @@ export function DashboardPage({
                                   }
                                 }}
                                 className="rounded-lg p-1.5 text-stone-400 hover:bg-teal-50 hover:text-teal-700 disabled:opacity-50 dark:hover:bg-teal-500/15 dark:hover:text-teal-300"
-                                title="Re-analyze in idle queue"
+                                title={isCloudMode ? "Re-analyze meal" : "Re-analyze in idle queue"}
                                 aria-label="Re-analyze meal"
                               >
                                 <RotateCcw className="h-3.5 w-3.5" />
@@ -792,6 +798,7 @@ export function DashboardPage({
         open={foodDrawerOpen}
         initialSlot={foodDrawerSlot}
         canForceProcess={isAdmin}
+        isCloudMode={isCloudMode}
         customFoods={customFoods}
         selectedDay={selectedDay}
         todayKey={todayKey}

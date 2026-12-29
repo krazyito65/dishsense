@@ -2,6 +2,7 @@ import {
   getViewerTimeZone,
   hasAcceptedCurrentDisclaimer,
   todayLocalDayKey,
+  type AiBackendConfig,
 } from "@dishsense/shared";
 import {
   BarChart3,
@@ -67,7 +68,30 @@ function isPrivacyRoute(): boolean {
   return window.location.pathname.replace(/\/+$/, "") === "/privacy";
 }
 
-function friendlySyncStatus(state: string): { label: string; dotClass: string } {
+function friendlyGeminiModelName(model: AiBackendConfig["geminiModel"]): string {
+  switch (model) {
+    case "gemini-helium":
+      return "Gemini Helium";
+    case "gemini-4-neon":
+      return "Gemini 4 Neon";
+    case "gemini-2.5-flash":
+      return "Gemini 2.5 Flash";
+  }
+}
+
+function friendlySyncStatus(
+  state: string,
+  aiBackend?: AiBackendConfig,
+): { label: string; dotClass: string } {
+  if (aiBackend?.mode === "cloud_gemini") {
+    if (state === "processing") {
+      return { label: "Analyzing meal", dotClass: "bg-sky-500 animate-pulse" };
+    }
+    return {
+      label: `Cloud AI · ${friendlyGeminiModelName(aiBackend.geminiModel)}`,
+      dotClass: "bg-teal-500",
+    };
+  }
   switch (state) {
     case "idle_ready":
       return { label: "PC ready", dotClass: "bg-teal-500" };
@@ -405,7 +429,8 @@ export function App() {
   const isAdmin =
     snapshot.account?.role === "admin" && snapshot.account?.accountStatus === "approved";
   const activeTab: TabKey = tab === "admin" && !isAdmin ? "today" : tab;
-  const syncInfo = friendlySyncStatus(snapshot.workerStatus.state);
+  const syncInfo = friendlySyncStatus(snapshot.workerStatus.state, snapshot.aiBackend);
+  const isCloudMode = snapshot.aiBackend.mode === "cloud_gemini";
 
   const navItems: Array<{ id: TabKey; label: string; icon: typeof Home }> = [
     { id: "today", label: "Today", icon: Home },
@@ -587,6 +612,7 @@ export function App() {
             <DashboardPage
               profile={profile}
               isAdmin={isAdmin}
+              isCloudMode={isCloudMode}
               entries={snapshot.entries}
               waterLogs={snapshot.waterLogs}
               customFoods={snapshot.customFoods}

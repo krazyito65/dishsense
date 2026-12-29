@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   emptyNutrientProfile,
   type AccountDirectoryEntry,
+  type AiBackendConfig,
   type EnrollmentConfig,
   type FoodEntry,
   type PreApprovedInvite,
@@ -15,6 +16,12 @@ import {
   handleBootstrapAccountSession,
   uidBanKey,
 } from "../src/adminGovernance.js";
+import {
+  analyzeEntryInCloud,
+  callGeminiGenerateContent,
+  postprocessCloudAnalysis,
+  stripReceiptPii,
+} from "../src/cloudAnalyzer.js";
 import { generateShareToken, hashShareToken } from "../src/crypto.js";
 import { buildClarificationNotification } from "../src/notifications.js";
 import {
@@ -262,6 +269,13 @@ describe("Clarification Notifications & Security Rules Invariants", () => {
 describe("First-User Admin Bootstrap & Admin Governance", () => {
   function createInMemoryGovernance() {
     let enrollment: EnrollmentConfig | null = null;
+    let aiBackend: AiBackendConfig = {
+      mode: "local_worker",
+      geminiModel: "gemini-helium",
+      geminiThinkingLevel: "low",
+      enableGoogleSearchGrounding: true,
+      updatedAtUtc: "2026-12-19T22:00:00.000Z",
+    };
     const accounts = new Map<string, AccountDirectoryEntry>();
     const invites = new Map<string, PreApprovedInvite>();
     const bans = new Set<string>();
@@ -309,6 +323,10 @@ describe("First-User Admin Bootstrap & Admin Governance", () => {
         enrollment ?? { enrollmentMode: "invite_only" as const, updatedAtUtc: "2026-12-19T22:00:00.000Z" },
       setEnrollmentConfig: async (cfg: EnrollmentConfig) => {
         enrollment = cfg;
+      },
+      getAiBackendConfig: async () => aiBackend,
+      setAiBackendConfig: async (cfg: AiBackendConfig) => {
+        aiBackend = cfg;
       },
       getAccountDirectoryEntry: async (uid: string) => accounts.get(uid) ?? null,
       listAccounts: async () => [...accounts.values()],
@@ -597,5 +615,296 @@ describe("First-User Admin Bootstrap & Admin Governance", () => {
       accountCount: 2,
     });
     expect(env.backfillCalls[1]?.skipUserEdited).toBe(false);
+  });
+
+  it("allows admins to toggle local_worker <-> cloud_gemini and normalizes Neon minimal thinking", async () => {
+    const env = createInMemoryGovernance();
+    await handleBootstrapAccountSession(env.bootstrapDeps, {
+      uid: "owner-1",
+      sign_in_provider: "google.com",
+      email: "owner@example.invalid",
+      providers: ["google.com"],
+    });
+    await handleAdminAction(env.adminDeps, "owner-1", {
+      action: "create_invite",
+      email: "member@example.invalid",
+      assignRole: "member",
+    });
+    await handleBootstrapAccountSession(env.bootstrapDeps, {
+      uid: "member-2",
+      sign_in_provider: "google.com",
+      email: "member@example.invalid",
+      providers: ["google.com"],
+    });
+
+    const denied = await handleAdminAction(env.adminDeps, "member-2", {
+      action: "set_ai_backend",
+      mode: "cloud_gemini",
+      geminiModel: "gemini-helium",
+    });
+    expect(denied.status).toBe(403);
+
+    const switched = await handleAdminAction(env.adminDeps, "owner-1", {
+      action: "set_ai_backend",
+      mode: "cloud_gemini",
+      geminiModel: "gemini-4-neon",
+      geminiThinkingLevel: "minimal",
+      enableGoogleSearchGrounding: true,
+    });
+    expect(switched.status).toBe(200);
+    expect(switched.body.aiBackend).toMatchObject({
+      mode: "cloud_gemini",
+      geminiModel: "gemini-4-neon",
+      geminiThinkingLevel: "low",
+      enableGoogleSearchGrounding: true,
+    });
+
+    const overview = await handleAdminAction(env.adminDeps, "owner-1", { action: "get_overview" });
+    expect((overview.body.aiBackend as AiBackendConfig).mode).toBe("cloud_gemini");
+
+    const backToLocal = await handleAdminAction(env.adminDeps, "owner-1", {
+      action: "set_ai_backend",
+      mode: "local_worker",
+    });
+    expect(backToLocal.status).toBe(200);
+    expect((backToLocal.body.aiBackend as AiBackendConfig).mode).toBe("local_worker");
+  });
+});
+
+describe("Blaze Cloud Gemini Analyzer", () => {
+  it("strips receipt PII while preserving culinary 'street tacos'", () => {
+    const cleaned = stripReceiptPii(
+      "Taco Shop\n123 Main St\n(555) 123-4567\n2x street tacos $6.50\nTotal $7.00",
+    );
+    expect(cleaned).not.toContain("123 Main St");
+    expect(cleaned).not.toContain("555");
+    expect(cleaned).not.toContain("$6.50");
+    expect(cleaned.toLowerCase()).toContain("street tacos");
+  });
+
+  it("scales half-pizza and weight-only piece counts deterministically and clamps beer sodium", () => {
+    const pizzaCand = {
+      source: "openfoodfacts" as const,
+      sourceRef: "0071921003395",
+      name: "DiGiorno Pizza",
+      servingDescription: "0.2 pizza",
+      servingGrams: 130,
+      nutrientsPerServing: {
+        calories: 330,
+        protein_g: 15,
+        carbs_g: 32,
+        fat_g: 16,
+        sodium_mg: 750,
+        fiber_g: 1,
+        sugar_g: 5,
+        net_carbs_g: 31,
+        saturated_fat_g: 7,
+        cholesterol_mg: 30,
+      },
+    };
+    const nuggetCand = {
+      source: "openfoodfacts" as const,
+      sourceRef: "0023700014108",
+      name: "Chicken Nuggets",
+      servingDescription: "90 g",
+      servingGrams: 90,
+      per100g: {
+        calories: 233.3,
+        protein_g: 13.3,
+        carbs_g: 14.4,
+        fat_g: 13.3,
+        sodium_mg: 477.8,
+        fiber_g: 0,
+        sugar_g: 0,
+        net_carbs_g: 14.4,
+        saturated_fat_g: 2.8,
+        cholesterol_mg: 44.4,
+      },
+      nutrientsPerServing: {
+        calories: 210,
+        protein_g: 12,
+        carbs_g: 13,
+        fat_g: 12,
+        sodium_mg: 430,
+        fiber_g: 0,
+        sugar_g: 0,
+        net_carbs_g: 13,
+        saturated_fat_g: 2.5,
+        cholesterol_mg: 40,
+      },
+    };
+
+    const processed = postprocessCloudAnalysis(
+      {
+        items: [
+          {
+            name: "DiGiorno Pizza",
+            restaurant: null,
+            portion_description: "half pizza",
+            source: "openfoodfacts",
+            source_ref: "0071921003395",
+            serving_multiplier: 0.5, // intentionally wrong LLM multiplier
+            grams_per_unit: null,
+            confidence: 0.95,
+            nutrients: { ...emptyNutrientProfile(), calories: 165 },
+          },
+          {
+            name: "Chicken Nuggets",
+            restaurant: null,
+            portion_description: "15 nuggets",
+            source: "openfoodfacts",
+            source_ref: "0023700014108",
+            serving_multiplier: 15,
+            grams_per_unit: null,
+            confidence: 0.9,
+            nutrients: { ...emptyNutrientProfile(), calories: 3150 },
+          },
+          {
+            name: "Pint of Blue Moon",
+            restaurant: null,
+            portion_description: "16 fl oz",
+            source: "ollama_estimate",
+            source_ref: null,
+            serving_multiplier: null,
+            grams_per_unit: null,
+            confidence: 0.8,
+            nutrients: {
+              ...emptyNutrientProfile(),
+              calories: 230,
+              protein_g: 2,
+              carbs_g: 17,
+              sodium_mg: 450,
+            },
+          },
+        ],
+        needs_clarification: false,
+        clarifications: [],
+        extracted_water_ml: null,
+        notes: null,
+      },
+      {
+        groundedCandidates: [pizzaCand, nuggetCand],
+        scannedBarcodes: [],
+      },
+    );
+
+    expect(processed.items[0]?.nutrients.calories).toBe(825);
+    expect(processed.items[1]?.nutrients.calories).toBeCloseTo(629.9, 0);
+    // Alcohol keeps 7 kcal/g calories while beer sodium >100mg clamps to 20mg
+    expect(processed.items[2]?.source).toBe("gemini_estimate");
+    expect(processed.items[2]?.nutrients.calories).toBe(230);
+    expect(processed.items[2]?.nutrients.sodium_mg).toBe(20);
+  });
+
+  it("sends x-goog-api-key header, thinkingConfig, and falls back cleanly if googleSearch returns 400", async () => {
+    const capturedRequests: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      capturedRequests.push({
+        url: String(input),
+        headers: new Headers(init?.headers),
+        body,
+      });
+      if (capturedRequests.length === 1 && "tools" in body) {
+        return new Response("Tools unsupported with schema", { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      items: [
+                        {
+                          name: "Yellow Curry with Rice",
+                          restaurant: "Thai Spot",
+                          portion_description: "1 entree",
+                          source: "gemini_estimate",
+                          source_ref: null,
+                          serving_multiplier: null,
+                          grams_per_unit: null,
+                          confidence: 0.85,
+                          nutrients: {
+                            calories: 780,
+                            protein_g: 32,
+                            carbs_g: 88,
+                            fat_g: 32,
+                            sodium_mg: 1180,
+                            fiber_g: 4,
+                            sugar_g: 10,
+                            net_carbs_g: 84,
+                            saturated_fat_g: 18,
+                            cholesterol_mg: 85,
+                          },
+                        },
+                      ],
+                      needs_clarification: false,
+                      clarifications: [],
+                      extracted_water_ml: null,
+                      notes: null,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 2000,
+            candidatesTokenCount: 400,
+            thoughtsTokenCount: 200,
+            cachedContentTokenCount: 0,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const res = await callGeminiGenerateContent({
+      apiKey: "test-gemini-key",
+      model: "gemini-4-neon",
+      thinkingLevel: "minimal",
+      prompt: "Yellow curry",
+      enableGoogleSearch: true,
+      fetchFn: mockFetch,
+    });
+
+    expect(capturedRequests).toHaveLength(2);
+    expect(capturedRequests[0]?.headers.get("x-goog-api-key")).toBe("test-gemini-key");
+    expect(capturedRequests[0]?.url).not.toContain("test-gemini-key");
+    expect(
+      (capturedRequests[0]?.body.generationConfig as { thinkingConfig?: { thinkingLevel?: string } })
+        .thinkingConfig?.thinkingLevel,
+    ).toBe("LOW");
+    expect(capturedRequests[0]?.body.tools).toEqual([{ googleSearch: {} }]);
+    expect(capturedRequests[1]?.body.tools).toBeUndefined();
+    expect(res.usedGoogleSearch).toBe(false);
+    // (2000 * 3 + 600 * 15) / 1e6 = 0.015
+    expect(res.estimatedCostUsd).toBe(0.015);
+
+    const flashRes = await analyzeEntryInCloud(
+      {
+        rawInput: { text: "Yellow curry", restaurant: "Thai Spot", barcodes: [] },
+      },
+      {
+        apiKey: "test-gemini-key",
+        config: {
+          geminiModel: "gemini-2.5-flash",
+          geminiThinkingLevel: "low",
+          enableGoogleSearchGrounding: false,
+        },
+        customFoods: [],
+        fetchFn: mockFetch,
+      },
+    );
+    expect(flashRes.updatePayload.status).toBe("completed");
+    expect(
+      (
+        capturedRequests[2]?.body.generationConfig as {
+          thinkingConfig?: { thinkingBudget?: number };
+        }
+      ).thinkingConfig?.thinkingBudget,
+    ).toBe(1024);
   });
 });

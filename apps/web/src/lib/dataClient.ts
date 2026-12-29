@@ -3,12 +3,14 @@ import {
   buildCompletedCustomFoodEntry,
   computeAuditTimestamps,
   CURRENT_DISCLAIMER_VERSION,
+  DEFAULT_AI_BACKEND_CONFIG,
   diffMealEditForAudit,
   emptyNutrientProfile,
   generateShareToken,
   getViewerTimeZone,
   GOAL_PRESETS,
   hashShareToken,
+  normalizeGeminiThinkingLevel,
   nowUtcIso,
   shiftDayKey,
   stripUndefined,
@@ -16,6 +18,8 @@ import {
   todayLocalDayKey,
   upsertGoalHistory,
   type AccountDirectoryEntry,
+  type AiBackendConfig,
+  type AiBackendMode,
   type AuditEventType,
   type AuditLogEvent,
   type CustomFood,
@@ -23,6 +27,8 @@ import {
   type EnrollmentMode,
   type FoodEntry,
   type FoodItem,
+  type GeminiModelId,
+  type GeminiThinkingLevel,
   type GoalHistoryEntry,
   type MealSlot,
   type PreApprovedInvite,
@@ -66,6 +72,7 @@ export interface AppSnapshot {
   user: UserProfile | null;
   account: AccountDirectoryEntry | null;
   enrollment: EnrollmentConfig;
+  aiBackend: AiBackendConfig;
   authGateError?: string;
   entries: FoodEntry[];
   waterLogs: WaterLog[];
@@ -84,6 +91,7 @@ export interface BackfillSummary {
 
 export interface AdminOverviewPayload {
   enrollment: EnrollmentConfig;
+  aiBackend?: AiBackendConfig;
   accounts: AccountDirectoryEntry[];
   invites: PreApprovedInvite[];
   bannedCount: number;
@@ -93,6 +101,13 @@ export interface AdminOverviewPayload {
 export type ClientAdminAction =
   | { action: "get_overview" }
   | { action: "set_enrollment_mode"; enrollmentMode: EnrollmentMode }
+  | {
+      action: "set_ai_backend";
+      mode: AiBackendMode;
+      geminiModel?: GeminiModelId;
+      geminiThinkingLevel?: GeminiThinkingLevel;
+      enableGoogleSearchGrounding?: boolean;
+    }
   | { action: "create_invite"; email: string; assignRole?: UserRole; note?: string }
   | { action: "revoke_invite"; inviteId: string }
   | { action: "backfill_all_entries"; skipUserEdited?: boolean }
@@ -135,6 +150,7 @@ const DEMO_STORAGE_KEY = "dishsense.demo.state.v2";
 interface DemoStore {
   user: UserProfile;
   enrollment: EnrollmentConfig;
+  aiBackend?: AiBackendConfig;
   accountDirectory: AccountDirectoryEntry[];
   invites: PreApprovedInvite[];
   bannedKeys: string[];
@@ -277,6 +293,11 @@ function makeSeedDemoStore(): DemoStore {
       enrollmentMode: "invite_only",
       bootstrappedByUid: "demo-user",
       bootstrappedAtUtc: isoAt(lastWeek, "14", "00"),
+      updatedAtUtc: isoAt(lastWeek, "14", "00"),
+      updatedByUid: "demo-user",
+    },
+    aiBackend: {
+      ...DEFAULT_AI_BACKEND_CONFIG,
       updatedAtUtc: isoAt(lastWeek, "14", "00"),
       updatedByUid: "demo-user",
     },
@@ -604,6 +625,22 @@ function executeDemoAdminAction(req: ClientAdminAction): AdminOverviewPayload {
       updatedAtUtc: nowUtc,
       updatedByUid: "demo-user",
     };
+  } else if (req.action === "set_ai_backend") {
+    const currentBackend = store.aiBackend ?? {
+      ...DEFAULT_AI_BACKEND_CONFIG,
+      updatedAtUtc: nowUtc,
+    };
+    const geminiModel = req.geminiModel ?? currentBackend.geminiModel;
+    const requestedLevel = req.geminiThinkingLevel ?? currentBackend.geminiThinkingLevel;
+    store.aiBackend = {
+      mode: req.mode,
+      geminiModel,
+      geminiThinkingLevel: normalizeGeminiThinkingLevel(geminiModel, requestedLevel),
+      enableGoogleSearchGrounding:
+        req.enableGoogleSearchGrounding ?? currentBackend.enableGoogleSearchGrounding,
+      updatedAtUtc: nowUtc,
+      updatedByUid: "demo-user",
+    };
   } else if (req.action === "create_invite") {
     const emailNormalized = req.email.trim().toLowerCase();
     if (!emailNormalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNormalized)) {
@@ -695,6 +732,7 @@ function executeDemoAdminAction(req: ClientAdminAction): AdminOverviewPayload {
   // Zero-knowledge guarantee: returns ONLY governance metadata, never meals/water/photos/goals.
   return {
     enrollment: store.enrollment,
+    aiBackend: store.aiBackend ?? { ...DEFAULT_AI_BACKEND_CONFIG, updatedAtUtc: nowUtc },
     accounts: [...store.accountDirectory],
     invites: [...store.invites],
     bannedCount: store.bannedKeys.length,
@@ -762,6 +800,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
       user: store.user,
       account: simulatedAccount,
       enrollment: store.enrollment,
+      aiBackend: store.aiBackend ?? { ...DEFAULT_AI_BACKEND_CONFIG, updatedAtUtc: nowUtcIso() },
       entries: simulatedAccount.accountStatus === "approved" ? store.entries : [],
       waterLogs: simulatedAccount.accountStatus === "approved" ? store.waterLogs : [],
       shareLinks: simulatedAccount.accountStatus === "approved" ? store.shareLinks : [],
@@ -783,6 +822,10 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
     enrollmentMode: "invite_only",
     updatedAtUtc: nowUtcIso(),
   };
+  const fallbackAiBackend: AiBackendConfig = {
+    ...DEFAULT_AI_BACKEND_CONFIG,
+    updatedAtUtc: nowUtcIso(),
+  };
 
   if (!current) {
     return {
@@ -790,6 +833,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
       user: null,
       account: null,
       enrollment: fallbackEnrollment,
+      aiBackend: fallbackAiBackend,
       entries: [],
       waterLogs: [],
       shareLinks: [],
@@ -812,6 +856,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
     user: null,
     account: null,
     enrollment: fallbackEnrollment,
+    aiBackend: fallbackAiBackend,
     authGateError: "BACKEND_UNAVAILABLE",
     entries: [],
     waterLogs: [],
@@ -868,6 +913,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
         updatedAtUtc: nowUtcIso(),
       },
       enrollment: fallbackEnrollment,
+      aiBackend: fallbackAiBackend,
       authGateError: finalCode,
       entries: [],
       waterLogs: [],
@@ -894,6 +940,7 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
       user: null,
       account: bootBody.account,
       enrollment: bootBody.enrollment,
+      aiBackend: fallbackAiBackend,
       entries: [],
       waterLogs: [],
       shareLinks: [],
@@ -926,21 +973,29 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
     };
   }
 
-  const [entriesSnap, waterSnap, sharesSnap, customFoodsSnap, auditSnap, workerSnap] =
-    await Promise.all([
-      getDocs(query(collection(db, "users", current.uid, "entries"), orderBy("loggedAtUtc", "desc"))),
-      getDocs(query(collection(db, "users", current.uid, "waterLogs"), orderBy("loggedAtUtc", "desc"))),
-      getDocs(query(collection(db, "users", current.uid, "shareLinks"), orderBy("createdAtUtc", "desc"))),
-      getDocs(collection(db, "users", current.uid, "customFoods")),
-      getDocs(
-        query(
-          collection(db, "users", current.uid, "auditLogs"),
-          orderBy("createdAtUtc", "desc"),
-          limit(100),
-        ),
+  const [
+    entriesSnap,
+    waterSnap,
+    sharesSnap,
+    customFoodsSnap,
+    auditSnap,
+    workerSnap,
+    aiBackendSnap,
+  ] = await Promise.all([
+    getDocs(query(collection(db, "users", current.uid, "entries"), orderBy("loggedAtUtc", "desc"))),
+    getDocs(query(collection(db, "users", current.uid, "waterLogs"), orderBy("loggedAtUtc", "desc"))),
+    getDocs(query(collection(db, "users", current.uid, "shareLinks"), orderBy("createdAtUtc", "desc"))),
+    getDocs(collection(db, "users", current.uid, "customFoods")),
+    getDocs(
+      query(
+        collection(db, "users", current.uid, "auditLogs"),
+        orderBy("createdAtUtc", "desc"),
+        limit(100),
       ),
-      getDoc(doc(db, "users", current.uid, "system", "worker")),
-    ]);
+    ),
+    getDoc(doc(db, "users", current.uid, "system", "worker")),
+    getDoc(doc(db, "systemConfig", "aiBackend")),
+  ]);
 
   const entries = entriesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FoodEntry, "id">) }));
   const waterLogs = waterSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WaterLog, "id">) }));
@@ -972,11 +1027,16 @@ export async function loadCurrentSnapshot(): Promise<AppSnapshot> {
         lastHeartbeatAtUtc: nowUtcIso(),
       };
 
+  const aiBackend: AiBackendConfig = aiBackendSnap.exists()
+    ? { ...fallbackAiBackend, ...(aiBackendSnap.data() as Partial<AiBackendConfig>) }
+    : fallbackAiBackend;
+
   return {
     mode: "firebase",
     user: profile,
     account: bootBody.account,
     enrollment: bootBody.enrollment,
+    aiBackend,
     entries,
     waterLogs,
     shareLinks,

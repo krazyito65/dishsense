@@ -55,7 +55,13 @@ class WorkerConfig:
     tavily_api_key: str | None = None
     brave_search_api_key: str | None = None
     searxng_base_url: str | None = None
+    llm_provider: str = "ollama"
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-helium"
+    gemini_thinking_level: str = "low"
+    gemini_enable_google_search: bool = False
     ignore_game_guard: bool = False
+    ignore_cloud_mode: bool = False
 
     @property
     def effective_vision_model(self) -> str:
@@ -89,6 +95,10 @@ class WorkerConfig:
         tavily_raw = os.getenv("TAVILY_API_KEY", "").strip()
         brave_raw = os.getenv("BRAVE_SEARCH_API_KEY", "").strip()
         searxng_raw = os.getenv("SEARXNG_BASE_URL", "").strip().rstrip("/")
+        llm_provider_raw = os.getenv("LLM_PROVIDER", "ollama").strip().lower() or "ollama"
+        gemini_key_raw = os.getenv("GEMINI_API_KEY", "").strip()
+        gemini_model_raw = os.getenv("GEMINI_MODEL", "gemini-helium").strip() or "gemini-helium"
+        gemini_thinking_raw = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower() or "low"
         return cls(
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/"),
             ollama_model=os.getenv("OLLAMA_MODEL", "gemma3:12b").strip() or "gemma3:12b",
@@ -113,4 +123,11 @@ class WorkerConfig:
             tavily_api_key=tavily_raw or None,
             brave_search_api_key=brave_raw or None,
             searxng_base_url=searxng_raw or None,
+            llm_provider=llm_provider_raw,
+            gemini_api_key=gemini_key_raw or None,
+            gemini_model=gemini_model_raw,
+            gemini_thinking_level=gemini_thinking_raw,
+            gemini_enable_google_search=_parse_bool(
+                os.getenv("GEMINI_ENABLE_GOOGLE_SEARCH"), False
+            ),
         )

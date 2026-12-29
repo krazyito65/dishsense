@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import WorkerConfig
+from .gemini_pipeline import GeminiDishAnalyzer
 from .idle_guard import ReadinessDecision, evaluate_worker_readiness
 from .nutrition_grounding import (
     GroundedFoodCandidate,
@@ -102,7 +103,7 @@ def process_single_entry(
     entry_data: dict[str, Any],
     *,
     config: WorkerConfig,
-    analyzer: OllamaDishAnalyzer,
+    analyzer: OllamaDishAnalyzer | GeminiDishAnalyzer,
     cache: NutritionCache,
     custom_foods: list[dict[str, Any]] | None = None,
     audit_out: dict[str, Any] | None = None,
@@ -180,7 +181,8 @@ def process_single_entry(
         active_vision_model = str(
             getattr(analyzer, "vision_model", config.effective_vision_model)
         )
-        if local_photos:
+        single_pass_vision = bool(getattr(analyzer, "supports_single_pass_vision", False))
+        if local_photos and not single_pass_vision:
             used_visual_prepass = True
             prepass_keep_alive: int | str = "30s" if active_vision_model == active_model else 0
             visual = analyzer.extract_visual_context(local_photos, keep_alive=prepass_keep_alive)
@@ -393,10 +395,31 @@ def process_single_entry(
     if audio_transcript:
         update["rawInput.audioTranscript"] = str(audio_transcript)
     if audit_out is not None:
+        is_gemini = isinstance(analyzer, GeminiDishAnalyzer)
+        extra_gemini: dict[str, Any] = {}
+        if isinstance(analyzer, GeminiDishAnalyzer):
+            extra_gemini = {
+                "thinkingLevel": analyzer.thinking_level,
+                "estimatedCostUsd": analyzer.last_cost_usd,
+                "usedGoogleSearch": analyzer.last_used_google_search,
+            }
+            if analyzer.last_usage is not None:
+                extra_gemini["usage"] = {
+                    "promptTokens": analyzer.last_usage.prompt_tokens,
+                    "cachedPromptTokens": analyzer.last_usage.cached_prompt_tokens,
+                    "outputTokens": analyzer.last_usage.output_tokens,
+                    "thoughtTokens": analyzer.last_usage.thought_tokens,
+                }
         audit_out.update(
             {
-                "model": config.ollama_model,
-                "visionModel": active_vision_model if used_visual_prepass else None,
+                "provider": "gemini" if is_gemini else "ollama",
+                "model": active_model,
+                "visionModel": (
+                    active_model
+                    if (is_gemini and local_photos)
+                    else (active_vision_model if used_visual_prepass else None)
+                ),
+                **extra_gemini,
                 "isReceipt": parsed_text.is_receipt,
                 "usedVisualPrepass": used_visual_prepass,
                 "visualObservations": visual_observations,
@@ -520,12 +543,45 @@ def _sync_extracted_water_log(
         det_ref.delete()
 
 
+def _is_cloud_backend_active(db: Any) -> bool:
+    """Return True when Admin UI has switched processing to Blaze Cloud Gemini."""
+    try:
+        snap = db.collection("systemConfig").document("aiBackend").get()
+        if not snap.exists:
+            return False
+        data = snap.to_dict() or {}
+        return str(data.get("mode", "local_worker")) == "cloud_gemini"
+    except Exception as exc:
+        logger.warning("Failed checking systemConfig/aiBackend; assuming local_worker: %s", exc)
+        return False
+
+
+def _build_analyzer(config: WorkerConfig) -> OllamaDishAnalyzer | GeminiDishAnalyzer:
+    if config.llm_provider == "gemini" and config.gemini_api_key:
+        return GeminiDishAnalyzer(
+            api_key=config.gemini_api_key,
+            model=config.gemini_model,
+            thinking_level=config.gemini_thinking_level,
+            enable_google_search=config.gemini_enable_google_search,
+        )
+    return OllamaDishAnalyzer(
+        base_url=config.ollama_base_url,
+        model=config.ollama_model,
+        vision_model=config.ollama_vision_model,
+    )
+
+
 def _write_heartbeat(db: Any, uid: str, config: WorkerConfig, decision: ReadinessDecision) -> None:
+    active_model = (
+        config.gemini_model
+        if config.llm_provider == "gemini" and config.gemini_api_key
+        else config.ollama_model
+    )
     db.collection("users").document(uid).collection("system").document("worker").set(
         {
             "hostname": socket.gethostname(),
             "platform": platform.system().lower(),
-            "model": config.ollama_model,
+            "model": active_model,
             "state": decision.state,
             "reason": decision.reason,
             "idleSeconds": round(decision.idle_seconds, 1),
@@ -573,13 +629,13 @@ def run_batch(
         firebase_admin.initialize_app(credentials.Certificate(str(cred_path)), options=opts)
 
     db = firestore.client()
+    if not config.ignore_cloud_mode and _is_cloud_backend_active(db):
+        logger.info("Blaze Cloud Gemini mode is active; local worker yielding cleanly.")
+        return 0
+
     bucket = storage.bucket() if config.firebase_storage_bucket else None
     cache = NutritionCache(Path(config.cache_db_path))
-    analyzer = OllamaDishAnalyzer(
-        base_url=config.ollama_base_url,
-        model=config.ollama_model,
-        vision_model=config.ollama_vision_model,
-    )
+    analyzer = _build_analyzer(config)
 
     queued_docs = list(
         db.collection_group("entries")
@@ -739,6 +795,11 @@ def main() -> None:
         help="Explicit local override to ignore game/GPU guards",
     )
     parser.add_argument(
+        "--ignore-cloud-mode",
+        action="store_true",
+        help="Process entries locally even if systemConfig/aiBackend is set to cloud_gemini",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Check readiness without connecting to Firestore or running Ollama",
@@ -747,7 +808,11 @@ def main() -> None:
 
     base_cfg = WorkerConfig.from_env()
     config = WorkerConfig(
-        **{**base_cfg.__dict__, "ignore_game_guard": bool(args.ignore_game_guard)}
+        **{
+            **base_cfg.__dict__,
+            "ignore_game_guard": bool(args.ignore_game_guard),
+            "ignore_cloud_mode": bool(args.ignore_cloud_mode),
+        }
     )
 
     log_dir = Path(config.cache_db_path).parent

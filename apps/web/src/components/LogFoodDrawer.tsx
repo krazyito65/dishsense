@@ -39,6 +39,7 @@ interface LogFoodDrawerProps {
   open: boolean;
   initialSlot: MealSlot;
   canForceProcess?: boolean;
+  isCloudMode?: boolean;
   customFoods?: CustomFood[];
   selectedDay?: string;
   todayKey?: string;
@@ -58,6 +59,7 @@ export function LogFoodDrawer({
   open,
   initialSlot,
   canForceProcess = false,
+  isCloudMode = false,
   customFoods = [],
   selectedDay,
   todayKey,
@@ -617,8 +619,12 @@ export function LogFoodDrawer({
           )}
         </div>
 
-        {/* Immediate Analysis Toggle (Admin Only) */}
-        {canForceProcess ? (
+        {/* Immediate Analysis Toggle (Admin Only, Local Worker Mode) */}
+        {isCloudMode ? (
+          <p className="rounded-2xl border border-teal-200/80 bg-teal-50/50 px-4 py-2.5 text-[11px] text-teal-900 dark:border-teal-500/30 dark:bg-teal-950/20 dark:text-teal-200">
+            Meals are analyzed automatically in the cloud via Gemini.
+          </p>
+        ) : canForceProcess ? (
           <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-stone-200/80 bg-[#FAF8F5] px-4 py-3 dark:border-stone-800 dark:bg-stone-900/70">
             <div className="flex items-start gap-2.5">
               <Zap className="mt-0.5 h-4 w-4 text-teal-700 dark:text-teal-400" />

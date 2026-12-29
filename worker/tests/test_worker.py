@@ -4105,3 +4105,155 @@ def test_trompo_alias_bbq_usda_penalty_and_explicit_multi_dish_skips_vision_quer
     assert "orange juice" not in seen_queries
     assert "pulled pork tacos" not in seen_queries
     assert "orange juice" not in [q.lower() for q in audit["dishQueries"]]
+
+
+def test_gemini_dish_analyzer_neon_normalization_cost_and_search_fallback(
+    tmp_path: Path,
+) -> None:
+    from dishsense_worker.gemini_pipeline import (
+        GeminiDishAnalyzer,
+        GeminiUsage,
+        estimate_gemini_cost_usd,
+        normalize_gemini_thinking_level,
+    )
+
+    assert normalize_gemini_thinking_level("gemini-4-neon", "minimal") == "low"
+    assert normalize_gemini_thinking_level("gemini-helium", "minimal") == "minimal"
+    assert (
+        estimate_gemini_cost_usd(
+            "gemini-helium",
+            GeminiUsage(
+                prompt_tokens=4000,
+                cached_prompt_tokens=1000,
+                output_tokens=500,
+                thought_tokens=300,
+            ),
+        )
+        == 0.010575
+    )
+
+    requests_seen: list[tuple[httpx.URL, httpx.Headers, dict[str, Any]]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        requests_seen.append((req.url, req.headers, body))
+        if len(requests_seen) == 1 and "tools" in body:
+            return httpx.Response(400, text="Tools unsupported with schema")
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "items": [
+                                                {
+                                                    "name": "Pint of Blue Moon",
+                                                    "restaurant": "Pub",
+                                                    "portion_description": "16 fl oz",
+                                                    "source": "ollama_estimate",
+                                                    "source_ref": None,
+                                                    "serving_multiplier": None,
+                                                    "grams_per_unit": None,
+                                                    "confidence": 0.85,
+                                                    "nutrients": _req_nutrients(
+                                                        calories=230.0,
+                                                        protein_g=2.0,
+                                                        carbs_g=17.0,
+                                                        sodium_mg=420.0,
+                                                    ).model_dump(),
+                                                }
+                                            ],
+                                            "needs_clarification": False,
+                                            "clarifications": [],
+                                            "extracted_water_ml": None,
+                                            "notes": None,
+                                        }
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 2000,
+                    "cachedContentTokenCount": 0,
+                    "candidatesTokenCount": 400,
+                    "thoughtsTokenCount": 200,
+                },
+            },
+        )
+
+    img_path = tmp_path / "meal.jpg"
+    from PIL import Image
+
+    Image.new("RGB", (64, 64), color=(120, 80, 40)).save(img_path, format="JPEG")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    analyzer = GeminiDishAnalyzer(
+        api_key="test-gemini-key",
+        model="gemini-4-neon",
+        thinking_level="minimal",
+        enable_google_search=True,
+        client=client,
+    )
+    res = analyzer.analyze_meal(
+        description="Pint of Blue Moon",
+        restaurant="Pub",
+        image_paths=[img_path],
+    )
+    assert len(requests_seen) == 2
+    assert requests_seen[0][1].get("x-goog-api-key") == "test-gemini-key"
+    assert "test-gemini-key" not in str(requests_seen[0][0])
+    assert requests_seen[0][2]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
+    assert requests_seen[0][2]["tools"] == [{"googleSearch": {}}]
+    assert "tools" not in requests_seen[1][2]
+    assert res.items[0].source == "gemini_estimate"
+    assert res.items[0].nutrients.calories == 230.0
+    assert res.items[0].nutrients.sodium_mg == 20.0
+    assert analyzer.last_cost_usd == 0.015
+    assert analyzer.last_used_google_search is False
+    assert analyzer.list_loaded_models() == []
+
+    # Verify Flash uses thinkingBudget instead of thinkingLevel
+    flash_analyzer = GeminiDishAnalyzer(
+        api_key="test-gemini-key",
+        model="gemini-2.5-flash",
+        thinking_level="minimal",
+        enable_google_search=False,
+        client=client,
+    )
+    flash_analyzer.analyze_meal(description="Pint of Blue Moon")
+    assert requests_seen[2][2]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+
+def test_daemon_yields_when_cloud_gemini_mode_active() -> None:
+    from dishsense_worker import daemon
+
+    class FakeSnap:
+        def __init__(self, exists: bool, data: dict[str, Any] | None = None) -> None:
+            self.exists = exists
+            self._data = data or {}
+
+        def to_dict(self) -> dict[str, Any]:
+            return self._data
+
+    class FakeDb:
+        def __init__(self, snap: FakeSnap) -> None:
+            self._snap = snap
+
+        def collection(self, _name: str) -> Any:
+            return self
+
+        def document(self, _id: str) -> Any:
+            return self
+
+        def get(self) -> FakeSnap:
+            return self._snap
+
+    assert daemon._is_cloud_backend_active(FakeDb(FakeSnap(True, {"mode": "cloud_gemini"})))
+    assert not daemon._is_cloud_backend_active(FakeDb(FakeSnap(True, {"mode": "local_worker"})))
+    assert not daemon._is_cloud_backend_active(FakeDb(FakeSnap(False)))

@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
 import {
+  DEFAULT_AI_BACKEND_CONFIG,
+  MAX_PHOTOS_PER_ENTRY,
   nowUtcIso,
   stripUndefined,
   type AccountDirectoryEntry,
+  type AiBackendConfig,
+  type CustomFood,
   type EnrollmentConfig,
   type FoodEntry,
   type PreApprovedInvite,
@@ -12,6 +16,7 @@ import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore, type DocumentReference, type Query } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
+import { defineSecret } from "firebase-functions/params";
 import { onDocumentUpdated, onDocumentWritten } from "firebase-functions/v2/firestore";
 import { onRequest } from "firebase-functions/v2/https";
 import { handleDeleteUserAccount } from "./accountDeletion.js";
@@ -22,6 +27,7 @@ import {
   uidBanKey,
   type AdminActionRequest,
 } from "./adminGovernance.js";
+import { analyzeEntryInCloud, type CloudMediaAttachment } from "./cloudAnalyzer.js";
 import { buildClarificationNotification } from "./notifications.js";
 import {
   handleGetSharedLogData,
@@ -34,6 +40,22 @@ initializeApp();
 getFirestore().settings({ ignoreUndefinedProperties: true });
 
 const REGION = "us-central1";
+const GEMINI_API_KEY = defineSecret("GEMINI_API_KEY");
+const AUDIT_LOG_RETENTION_DAYS = 90;
+
+function audioMimeTypeFromPath(storagePath: string): string {
+  const lower = storagePath.toLowerCase();
+  if (lower.endsWith(".mp3")) return "audio/mpeg";
+  if (lower.endsWith(".wav")) return "audio/wav";
+  if (lower.endsWith(".ogg") || lower.endsWith(".opus")) return "audio/ogg";
+  if (lower.endsWith(".webm")) return "audio/webm";
+  if (lower.endsWith(".aac")) return "audio/aac";
+  return "audio/mp4";
+}
+
+function defaultAiBackendConfig(): AiBackendConfig {
+  return { ...DEFAULT_AI_BACKEND_CONFIG, updatedAtUtc: nowUtcIso() };
+}
 
 async function verifyBearerToken(authHeader: string | undefined) {
   const raw = authHeader ?? "";
@@ -253,6 +275,14 @@ export const adminManageAccounts = onRequest({ region: REGION, cors: true }, asy
       },
       async setEnrollmentConfig(cfg) {
         await db.collection("systemConfig").doc("enrollment").set(stripUndefined(cfg));
+      },
+      async getAiBackendConfig() {
+        const snap = await db.collection("systemConfig").doc("aiBackend").get();
+        if (snap.exists) return { ...defaultAiBackendConfig(), ...(snap.data() as Partial<AiBackendConfig>) };
+        return defaultAiBackendConfig();
+      },
+      async setAiBackendConfig(cfg) {
+        await db.collection("systemConfig").doc("aiBackend").set(stripUndefined(cfg));
       },
       async getAccountDirectoryEntry(uid) {
         const snap = await db.collection("accountDirectory").doc(uid).get();
@@ -500,6 +530,224 @@ export const onShareLinkWritten = onDocumentWritten(
       await db.collection("shareTokens").doc(action.tokenHash).set(stripUndefined(action.record));
     } else if (action.action === "delete") {
       await db.collection("shareTokens").doc(action.tokenHash).delete();
+    }
+  },
+);
+
+export const onEntryQueued = onDocumentWritten(
+  {
+    region: REGION,
+    document: "users/{uid}/entries/{entryId}",
+    memory: "512MiB",
+    timeoutSeconds: 180,
+    secrets: [GEMINI_API_KEY],
+  },
+  async (event) => {
+    const afterData = event.data?.after.data();
+    if (!afterData || afterData.status !== "queued") return;
+
+    const db = getFirestore();
+    const backendSnap = await db.collection("systemConfig").doc("aiBackend").get();
+    if (!backendSnap.exists) return;
+    const backendCfg: AiBackendConfig = {
+      ...defaultAiBackendConfig(),
+      ...(backendSnap.data() as Partial<AiBackendConfig>),
+    };
+    if (backendCfg.mode !== "cloud_gemini") return;
+
+    const { uid, entryId } = event.params;
+    const dirSnap = await db.collection("accountDirectory").doc(uid).get();
+    if (dirSnap.exists && String(dirSnap.data()?.accountStatus ?? "") !== "approved") {
+      return;
+    }
+
+    const entryRef = db.collection("users").doc(uid).collection("entries").doc(entryId);
+    const claimed = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(entryRef);
+      if (!snap.exists) return null;
+      const data = snap.data() ?? {};
+      if (data.status !== "queued") return null;
+      tx.update(entryRef, {
+        status: "processing",
+        processingBy: "cloud_gemini",
+      });
+      return data;
+    });
+    if (!claimed) return;
+
+    const writeAudit = async (params: {
+      eventType: "ai_processed" | "ai_failed";
+      summary: string;
+      payload: Record<string, unknown>;
+    }) => {
+      const now = new Date();
+      const expires = new Date(now.getTime() + AUDIT_LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+      const id = randomUUID();
+      await db
+        .collection("users")
+        .doc(uid)
+        .collection("auditLogs")
+        .doc(id)
+        .set({
+          id,
+          entryId,
+          eventType: params.eventType,
+          actor: "cloud_gemini",
+          createdAtUtc: now.toISOString(),
+          expiresAtUtc: expires.toISOString(),
+          expiresAt: expires,
+          summary: params.summary.slice(0, 290),
+          payload: params.payload,
+        });
+    };
+
+    const writeCloudHeartbeat = async (state: "processing" | "idle_ready", reason: string) => {
+      await db
+        .collection("users")
+        .doc(uid)
+        .collection("system")
+        .doc("worker")
+        .set(
+          {
+            hostname: "firebase-cloud-functions",
+            platform: "cloud",
+            model: backendCfg.geminiModel,
+            state,
+            reason,
+            idleSeconds: 0,
+            lastHeartbeatAtUtc: nowUtcIso(),
+          },
+          { merge: true },
+        );
+    };
+
+    try {
+      const apiKey = GEMINI_API_KEY.value().trim();
+      if (!apiKey) {
+        throw new Error("GEMINI_API_KEY secret is empty or not configured.");
+      }
+
+      await writeCloudHeartbeat(
+        "processing",
+        `Blaze Cloud Gemini (${backendCfg.geminiModel}, ${backendCfg.geminiThinkingLevel})`,
+      );
+
+      const bucket = getStorage().bucket();
+      const rawInput = (claimed.rawInput ?? {}) as Record<string, unknown>;
+      const photoPaths = Array.isArray(rawInput.photoPaths)
+        ? rawInput.photoPaths.map(String).filter(Boolean).slice(0, MAX_PHOTOS_PER_ENTRY)
+        : [];
+      const photos: CloudMediaAttachment[] = [];
+      for (const remotePath of photoPaths) {
+        const [bytes] = await bucket.file(remotePath).download();
+        photos.push({
+          mimeType: remotePath.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg",
+          dataBase64: bytes.toString("base64"),
+        });
+      }
+
+      let audio: CloudMediaAttachment | null = null;
+      const audioPath =
+        typeof rawInput.audioPath === "string" && rawInput.audioPath.trim()
+          ? rawInput.audioPath.trim()
+          : null;
+      const hasTranscript =
+        typeof rawInput.audioTranscript === "string" && rawInput.audioTranscript.trim().length > 0;
+      if (audioPath && !hasTranscript) {
+        const [audioBytes] = await bucket.file(audioPath).download();
+        audio = {
+          mimeType: audioMimeTypeFromPath(audioPath),
+          dataBase64: audioBytes.toString("base64"),
+        };
+      }
+
+      const cfSnap = await db.collection("users").doc(uid).collection("customFoods").get();
+      const customFoods: CustomFood[] = cfSnap.docs.map(
+        (d) => ({ id: d.id, ...(d.data() as Omit<CustomFood, "id">) }),
+      );
+
+      const result = await analyzeEntryInCloud(claimed, {
+        apiKey,
+        config: backendCfg,
+        customFoods,
+        photos,
+        audio,
+      });
+
+      const fsUpdate: Record<string, unknown> = {
+        ...result.updatePayload,
+        errorMessage: FieldValue.delete(),
+        processingBy: FieldValue.delete(),
+      };
+      if (result.extractedWaterMl === null) {
+        fsUpdate.extractedWaterMl = FieldValue.delete();
+      }
+      if (!("notes" in result.updatePayload)) {
+        fsUpdate.notes = FieldValue.delete();
+      }
+      if (result.audioTranscript) {
+        fsUpdate["rawInput.audioTranscript"] = result.audioTranscript;
+      }
+      await entryRef.update(fsUpdate);
+
+      if (audioPath && audio) {
+        await bucket.file(audioPath).delete({ ignoreNotFound: true });
+      }
+
+      // Idempotently sync AI-extracted waterLog
+      const waterCol = db.collection("users").doc(uid).collection("waterLogs");
+      const detId = `ai_${entryId}`;
+      const existingWater = await waterCol.where("entryId", "==", entryId).get();
+      for (const docSnap of existingWater.docs) {
+        if (String(docSnap.data().source ?? "") === "ai_extracted" && docSnap.id !== detId) {
+          await docSnap.ref.delete();
+        }
+      }
+      if (result.extractedWaterMl !== null && result.extractedWaterMl > 0) {
+        await waterCol.doc(detId).set({
+          loggedAtUtc: String(claimed.loggedAtUtc ?? nowUtcIso()),
+          amountMl: result.extractedWaterMl,
+          source: "ai_extracted",
+          entryId,
+          note: "Extracted from meal description",
+        });
+      } else {
+        await waterCol.doc(detId).delete();
+      }
+
+      const items = (result.updatePayload.items ?? []) as unknown[];
+      const totals = (result.updatePayload.totals ?? {}) as { calories?: number };
+      const kcal = Math.round(Number(totals.calories ?? 0));
+      const statusStr = String(result.updatePayload.status ?? "completed");
+      await writeAudit({
+        eventType: "ai_processed",
+        summary: `Cloud Gemini (${backendCfg.geminiModel}) ${statusStr}: ${items.length} item(s), ${kcal} kcal ($${result.estimatedCostUsd.toFixed(4)})`,
+        payload: result.auditPayload,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await entryRef.update({
+        status: "failed",
+        forceProcess: false,
+        processingBy: FieldValue.delete(),
+        errorMessage: msg.slice(0, 500),
+        processedAtUtc: nowUtcIso(),
+      });
+      await writeAudit({
+        eventType: "ai_failed",
+        summary: `Cloud Gemini failed: ${msg.slice(0, 180)}`,
+        payload: {
+          provider: "cloud_gemini",
+          model: backendCfg.geminiModel,
+          thinkingLevel: backendCfg.geminiThinkingLevel,
+          error: msg.slice(0, 500),
+        },
+      });
+    } finally {
+      await writeCloudHeartbeat(
+        "idle_ready",
+        `Blaze Cloud Gemini (${backendCfg.geminiModel}, ${backendCfg.geminiThinkingLevel})`,
+      );
     }
   },
 );

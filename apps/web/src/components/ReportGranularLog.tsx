@@ -40,6 +40,7 @@ export function formatFoodSourceLabel(source: FoodItem["source"]): string {
     case "usda":
       return "USDA Database";
     case "ollama_estimate":
+    case "gemini_estimate":
       return "AI Estimate";
     case "manual":
       return "Manual Entry";

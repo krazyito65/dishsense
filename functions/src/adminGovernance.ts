@@ -1,9 +1,15 @@
-import type {
-  AccountDirectoryEntry,
-  EnrollmentConfig,
-  EnrollmentMode,
-  PreApprovedInvite,
-  UserRole,
+import {
+  DEFAULT_AI_BACKEND_CONFIG,
+  normalizeGeminiThinkingLevel,
+  type AccountDirectoryEntry,
+  type AiBackendConfig,
+  type AiBackendMode,
+  type EnrollmentConfig,
+  type EnrollmentMode,
+  type GeminiModelId,
+  type GeminiThinkingLevel,
+  type PreApprovedInvite,
+  type UserRole,
 } from "@dishsense/shared";
 import { hashIdentifier } from "./crypto.js";
 
@@ -220,6 +226,13 @@ export interface BackfillSummary {
 export type AdminActionRequest =
   | { action: "get_overview" }
   | { action: "set_enrollment_mode"; enrollmentMode: EnrollmentMode }
+  | {
+      action: "set_ai_backend";
+      mode: AiBackendMode;
+      geminiModel?: GeminiModelId;
+      geminiThinkingLevel?: GeminiThinkingLevel;
+      enableGoogleSearchGrounding?: boolean;
+    }
   | { action: "create_invite"; email: string; assignRole?: UserRole; note?: string }
   | { action: "revoke_invite"; inviteId: string }
   | { action: "backfill_all_entries"; skipUserEdited?: boolean }
@@ -239,6 +252,8 @@ export interface AdminGovernanceDeps {
   generateId: () => string;
   getEnrollmentConfig: () => Promise<EnrollmentConfig>;
   setEnrollmentConfig: (config: EnrollmentConfig) => Promise<void>;
+  getAiBackendConfig?: () => Promise<AiBackendConfig>;
+  setAiBackendConfig?: (config: AiBackendConfig) => Promise<void>;
   getAccountDirectoryEntry: (uid: string) => Promise<AccountDirectoryEntry | null>;
   listAccounts: () => Promise<AccountDirectoryEntry[]>;
   setAccountDirectoryEntry: (entry: AccountDirectoryEntry) => Promise<void>;
@@ -290,17 +305,60 @@ export async function handleAdminAction(
 
   const nowUtc = deps.getNowUtc();
 
+const VALID_GEMINI_MODELS = new Set<GeminiModelId>([
+  "gemini-helium",
+  "gemini-4-neon",
+  "gemini-2.5-flash",
+]);
+const VALID_THINKING_LEVELS = new Set<GeminiThinkingLevel>(["minimal", "low", "medium", "high"]);
+
+function defaultAiBackend(nowUtc: string): AiBackendConfig {
+  return { ...DEFAULT_AI_BACKEND_CONFIG, updatedAtUtc: nowUtc };
+}
+
   if (req.action === "get_overview") {
-    const [enrollment, accounts, invites, bannedCount] = await Promise.all([
+    const [enrollment, aiBackend, accounts, invites, bannedCount] = await Promise.all([
       deps.getEnrollmentConfig(),
+      deps.getAiBackendConfig ? deps.getAiBackendConfig() : Promise.resolve(defaultAiBackend(nowUtc)),
       deps.listAccounts(),
       deps.listInvites(),
       deps.countBans(),
     ]);
     return {
       status: 200,
-      body: { enrollment, accounts, invites, bannedCount },
+      body: { enrollment, aiBackend, accounts, invites, bannedCount },
     };
+  }
+
+  if (req.action === "set_ai_backend") {
+    if (req.mode !== "local_worker" && req.mode !== "cloud_gemini") {
+      return { status: 400, body: { error: "INVALID_AI_BACKEND_MODE" } };
+    }
+    const current = deps.getAiBackendConfig
+      ? await deps.getAiBackendConfig()
+      : defaultAiBackend(nowUtc);
+    const geminiModel = req.geminiModel ?? current.geminiModel;
+    if (!VALID_GEMINI_MODELS.has(geminiModel)) {
+      return { status: 400, body: { error: "INVALID_GEMINI_MODEL" } };
+    }
+    const requestedLevel = req.geminiThinkingLevel ?? current.geminiThinkingLevel;
+    if (!VALID_THINKING_LEVELS.has(requestedLevel)) {
+      return { status: 400, body: { error: "INVALID_GEMINI_THINKING_LEVEL" } };
+    }
+    const geminiThinkingLevel = normalizeGeminiThinkingLevel(geminiModel, requestedLevel);
+    const updated: AiBackendConfig = {
+      mode: req.mode,
+      geminiModel,
+      geminiThinkingLevel,
+      enableGoogleSearchGrounding:
+        req.enableGoogleSearchGrounding ?? current.enableGoogleSearchGrounding,
+      updatedAtUtc: nowUtc,
+      updatedByUid: callerUid,
+    };
+    if (deps.setAiBackendConfig) {
+      await deps.setAiBackendConfig(updated);
+    }
+    return { status: 200, body: { aiBackend: updated } };
   }
 
   if (req.action === "set_enrollment_mode") {

@@ -308,7 +308,7 @@ export const FoodItemSchema = z.object({
   name: z.string().min(1),
   restaurant: z.string().optional(),
   portionDescription: z.string().min(1),
-  source: z.enum(["custom", "openfoodfacts", "usda", "ollama_estimate", "manual"]),
+  source: z.enum(["custom", "openfoodfacts", "usda", "ollama_estimate", "gemini_estimate", "manual"]),
   sourceRef: z.string().optional(),
   confidence: z.number().min(0).max(1),
   nutrients: NutrientProfileSchema,
@@ -351,7 +351,7 @@ export const AuditEventTypeSchema = z.enum([
 ]);
 export type AuditEventType = z.infer<typeof AuditEventTypeSchema>;
 
-export const AuditActorSchema = z.enum(["user_web", "user_mobile", "worker"]);
+export const AuditActorSchema = z.enum(["user_web", "user_mobile", "worker", "cloud_gemini"]);
 export type AuditActor = z.infer<typeof AuditActorSchema>;
 
 export const AuditLogEventSchema = z.object({
@@ -447,6 +447,83 @@ export const UserProfileSchema = z.object({
   disclaimerAcceptedAtUtc: UtcIsoSchema.optional(),
 });
 export type UserProfile = z.infer<typeof UserProfileSchema>;
+
+// --- AI Processing Backend Configuration (Local Worker vs Blaze Cloud Gemini) ---
+
+export const AiBackendModeSchema = z.enum(["local_worker", "cloud_gemini"]);
+export type AiBackendMode = z.infer<typeof AiBackendModeSchema>;
+
+export const GeminiModelIdSchema = z.enum([
+  "gemini-helium",
+  "gemini-4-neon",
+  "gemini-2.5-flash",
+]);
+export type GeminiModelId = z.infer<typeof GeminiModelIdSchema>;
+
+export const GeminiThinkingLevelSchema = z.enum(["minimal", "low", "medium", "high"]);
+export type GeminiThinkingLevel = z.infer<typeof GeminiThinkingLevelSchema>;
+
+export const AiBackendConfigSchema = z.object({
+  mode: AiBackendModeSchema.default("local_worker"),
+  geminiModel: GeminiModelIdSchema.default("gemini-helium"),
+  geminiThinkingLevel: GeminiThinkingLevelSchema.default("low"),
+  enableGoogleSearchGrounding: z.boolean().default(true),
+  updatedAtUtc: UtcIsoSchema,
+  updatedByUid: z.string().optional(),
+});
+export type AiBackendConfig = z.infer<typeof AiBackendConfigSchema>;
+
+export const DEFAULT_AI_BACKEND_CONFIG: Omit<AiBackendConfig, "updatedAtUtc"> = {
+  mode: "local_worker",
+  geminiModel: "gemini-helium",
+  geminiThinkingLevel: "low",
+  enableGoogleSearchGrounding: true,
+};
+
+/**
+ * Gemini 4 Neon rejects `thinkingLevel: "MINIMAL"` with HTTP 400; normalize it to `"low"`.
+ */
+export function normalizeGeminiThinkingLevel(
+  model: GeminiModelId,
+  level: GeminiThinkingLevel,
+): GeminiThinkingLevel {
+  if (model === "gemini-4-neon" && level === "minimal") {
+    return "low";
+  }
+  return level;
+}
+
+export const GEMINI_MODEL_PRICING_PER_1M: Record<
+  GeminiModelId,
+  { input: number; output: number; cachedInput: number }
+> = {
+  "gemini-helium": { input: 1.5, output: 7.5, cachedInput: 0.075 },
+  "gemini-4-neon": { input: 3.0, output: 15.0, cachedInput: 0.15 },
+  "gemini-2.5-flash": { input: 0.3, output: 2.5, cachedInput: 0.03 },
+};
+
+export function estimateGeminiCostUsd(
+  model: GeminiModelId,
+  usage: {
+    promptTokens?: number;
+    cachedPromptTokens?: number;
+    outputTokens?: number;
+    thoughtTokens?: number;
+  },
+): number {
+  const pricing = GEMINI_MODEL_PRICING_PER_1M[model];
+  const promptTokens = Math.max(0, usage.promptTokens ?? 0);
+  const cachedPromptTokens = Math.min(promptTokens, Math.max(0, usage.cachedPromptTokens ?? 0));
+  const uncachedInputTokens = Math.max(0, promptTokens - cachedPromptTokens);
+  const billedOutputTokens =
+    Math.max(0, usage.outputTokens ?? 0) + Math.max(0, usage.thoughtTokens ?? 0);
+  const cost =
+    (uncachedInputTokens * pricing.input +
+      cachedPromptTokens * pricing.cachedInput +
+      billedOutputTokens * pricing.output) /
+    1_000_000;
+  return Math.round(cost * 1_000_000) / 1_000_000;
+}
 
 // --- Governance, Enrollment & Zero-Knowledge Admin Directory ---
 

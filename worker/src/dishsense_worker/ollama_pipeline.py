@@ -177,7 +177,7 @@ class AnalyzedFoodItem(BaseModel):
     name: str = Field(min_length=1)
     restaurant: str | None
     portion_description: str = Field(min_length=1)
-    source: Literal["custom", "openfoodfacts", "usda", "ollama_estimate"]
+    source: Literal["custom", "openfoodfacts", "usda", "ollama_estimate", "gemini_estimate"]
     source_ref: str | None
     serving_multiplier: float | None = Field(
         default=None,
@@ -848,6 +848,161 @@ def detect_suspicious_dish_split(raw_text: str, result: MealAnalysisResponse) ->
     return warnings
 
 
+def postprocess_meal_analysis(
+    parsed: MealAnalysisResponse,
+    *,
+    description: str,
+    audio_transcript: str | None = None,
+    grounded_candidates: list[GroundedFoodCandidate] | None = None,
+    scanned_barcodes: list[dict[str, Any]] | None = None,
+    ungrounded_source: Literal["ollama_estimate", "gemini_estimate"] = "ollama_estimate",
+) -> MealAnalysisResponse:
+    """Deterministically scale grounded items and apply nutrition sanity guards."""
+    valid_refs: dict[str, Literal["custom", "openfoodfacts", "usda"]] = {}
+    candidate_by_ref: dict[str, GroundedFoodCandidate] = {}
+    for cand in grounded_candidates or []:
+        if not cand.source_ref:
+            continue
+        candidate_by_ref[cand.source_ref] = cand
+        if cand.source == "custom":
+            valid_refs[cand.source_ref] = "custom"
+        elif cand.source == "openfoodfacts":
+            valid_refs[cand.source_ref] = "openfoodfacts"
+        elif cand.source in {"usda", "usda_local"}:
+            valid_refs[cand.source_ref] = "usda"
+
+    barcode_servings_map: dict[str, float] = {}
+    for bc in scanned_barcodes or []:
+        if not isinstance(bc, dict):
+            continue
+        code = str(bc.get("code") or "").strip()
+        if not code:
+            continue
+        raw_serv = bc.get("servings", 1.0)
+        serv = (
+            float(raw_serv)
+            if isinstance(raw_serv, int | float) and raw_serv > 0
+            else 1.0
+        )
+        norm_code = normalize_upc(code)
+        barcode_servings_map[code] = barcode_servings_map.get(code, 0.0) + serv
+        if norm_code and norm_code != code:
+            barcode_servings_map[norm_code] = (
+                barcode_servings_map.get(norm_code, 0.0) + serv
+            )
+    has_user_text = bool(description.strip() or (audio_transcript and audio_transcript.strip()))
+
+    # Strip phantom items like "extracted_water_ml" produced on water-only logs.
+    cleaned_items: list[AnalyzedFoodItem] = []
+    for item in parsed.items:
+        norm_name = re.sub(r"[^a-z0-9]+", " ", item.name.lower()).strip()
+        if norm_name in {"extracted water ml", "extracted water"}:
+            continue
+        if item.source in {"ollama_estimate", "gemini_estimate"}:
+            item.source = ungrounded_source
+            item.source_ref = None
+        elif item.source_ref is not None and item.source_ref in valid_refs:
+            item.source = valid_refs[item.source_ref]
+            cand_match = candidate_by_ref.get(item.source_ref)
+            if cand_match is not None:
+                bc_servings: float | None = None
+                for candidate_key in (
+                    cand_match.source_ref,
+                    normalize_upc(cand_match.source_ref),
+                    cand_match.upc,
+                    normalize_upc(cand_match.upc),
+                ):
+                    if candidate_key and candidate_key in barcode_servings_map:
+                        bc_servings = barcode_servings_map[candidate_key]
+                        break
+                mult = _resolve_grounded_serving_multiplier(
+                    item,
+                    cand_match,
+                    barcode_servings=bc_servings,
+                    has_user_text=has_user_text,
+                )
+                effective_grams_per_unit = item.grams_per_unit
+                if effective_grams_per_unit is None:
+                    effective_grams_per_unit = _infer_unit_grams_for_weight_only_serving(
+                        item,
+                        cand_match,
+                        resolved_mult=mult,
+                        grounded_candidates=grounded_candidates,
+                    )
+                item.nutrients = _scale_candidate_nutrients(
+                    cand_match,
+                    serving_multiplier=mult,
+                    grams_per_unit=effective_grams_per_unit,
+                )
+        else:
+            item.source = ungrounded_source
+            item.source_ref = None
+
+        n = item.nutrients
+        n.net_carbs_g = round(max(0.0, n.carbs_g - n.fiber_g), 1)
+        alcoholic = is_likely_alcoholic(item.name, item.restaurant)
+        macro_kcal = 4.0 * n.protein_g + 4.0 * n.carbs_g + 9.0 * n.fat_g
+        if (
+            n.calories > 15.0
+            and n.protein_g == 0
+            and n.carbs_g == 0
+            and n.fat_g == 0
+            and not alcoholic
+        ):
+            n.calories = 0.0
+        elif n.calories == 0 and (n.protein_g + n.carbs_g + n.fat_g) >= 2.0:
+            n.calories = float(round(macro_kcal))
+        elif not alcoholic and macro_kcal >= 20.0:
+            net_macro_kcal = 4.0 * n.protein_g + 4.0 * n.net_carbs_g + 9.0 * n.fat_g
+            fiber_adj_kcal = (
+                4.0 * n.protein_g
+                + 4.0 * n.net_carbs_g
+                + 2.0 * n.fiber_g
+                + 9.0 * n.fat_g
+            )
+            if item.source in {"ollama_estimate", "gemini_estimate"}:
+                if (
+                    n.calories > macro_kcal * 1.10 + 20.0
+                    or n.calories < net_macro_kcal * 0.92 - 15.0
+                ):
+                    n.calories = float(round(fiber_adj_kcal if n.fiber_g >= 5.0 else macro_kcal))
+            else:
+                min_expected = min(macro_kcal, net_macro_kcal)
+                max_expected = macro_kcal
+                if (
+                    n.calories > max_expected * 1.18 + 35.0
+                    or n.calories < min_expected * 0.82 - 35.0
+                ):
+                    n.calories = float(round(macro_kcal))
+        # Guard against 10x sodium hallucinations (e.g. 780 mg emitted as 7800 mg).
+        if (
+            n.sodium_mg > 4000.0
+            and not _CONCENTRATED_SODIUM_RE.search(item.name)
+            and (n.calories < 1200.0 or n.sodium_mg > max(4000.0, n.calories * 6.0))
+        ):
+            scaled_na = round(n.sodium_mg / 10.0, 1)
+            if 50.0 <= scaled_na <= 3500.0:
+                n.sodium_mg = scaled_na
+        # Guard against hallucinated sodium on beer/wine/spirits (e.g. 450 mg pint).
+        if (
+            alcoholic
+            and item.source in {"ollama_estimate", "gemini_estimate"}
+            and n.sodium_mg > 100.0
+            and not _SALTY_COCKTAIL_RE.search(item.name)
+        ):
+            n.sodium_mg = 20.0
+        cleaned_items.append(item)
+    parsed.items = cleaned_items
+    # Guard against LLM misreading 3-decimal serving sizes (e.g. '499.792 g' -> 499792 mL).
+    if parsed.extracted_water_ml is not None and parsed.extracted_water_ml > 5000.0:
+        scaled = parsed.extracted_water_ml / 1000.0
+        if 50.0 <= scaled <= 5000.0:
+            parsed.extracted_water_ml = round(scaled, 1)
+        else:
+            parsed.extracted_water_ml = 4000.0
+    return parsed
+
+
 class OllamaDishAnalyzer:
     def __init__(
         self,
@@ -1024,152 +1179,14 @@ class OllamaDishAnalyzer:
                     ) from last_error
 
             assert parsed is not None
-            valid_refs: dict[str, Literal["custom", "openfoodfacts", "usda"]] = {}
-            candidate_by_ref: dict[str, GroundedFoodCandidate] = {}
-            for cand in grounded_candidates or []:
-                if not cand.source_ref:
-                    continue
-                candidate_by_ref[cand.source_ref] = cand
-                if cand.source == "custom":
-                    valid_refs[cand.source_ref] = "custom"
-                elif cand.source == "openfoodfacts":
-                    valid_refs[cand.source_ref] = "openfoodfacts"
-                elif cand.source in {"usda", "usda_local"}:
-                    valid_refs[cand.source_ref] = "usda"
-
-            barcode_servings_map: dict[str, float] = {}
-            for bc in scanned_barcodes or []:
-                if not isinstance(bc, dict):
-                    continue
-                code = str(bc.get("code") or "").strip()
-                if not code:
-                    continue
-                raw_serv = bc.get("servings", 1.0)
-                serv = (
-                    float(raw_serv)
-                    if isinstance(raw_serv, int | float) and raw_serv > 0
-                    else 1.0
-                )
-                norm_code = normalize_upc(code)
-                barcode_servings_map[code] = barcode_servings_map.get(code, 0.0) + serv
-                if norm_code and norm_code != code:
-                    barcode_servings_map[norm_code] = (
-                        barcode_servings_map.get(norm_code, 0.0) + serv
-                    )
-            has_user_text = bool(
-                description.strip() or (audio_transcript and audio_transcript.strip())
+            return postprocess_meal_analysis(
+                parsed,
+                description=description,
+                audio_transcript=audio_transcript,
+                grounded_candidates=grounded_candidates,
+                scanned_barcodes=scanned_barcodes,
+                ungrounded_source="ollama_estimate",
             )
-
-            # Strip phantom items like "extracted_water_ml" produced on water-only logs.
-            cleaned_items: list[AnalyzedFoodItem] = []
-            for item in parsed.items:
-                norm_name = re.sub(r"[^a-z0-9]+", " ", item.name.lower()).strip()
-                if norm_name in {"extracted water ml", "extracted water"}:
-                    continue
-                if item.source == "ollama_estimate":
-                    item.source_ref = None
-                elif item.source_ref is not None and item.source_ref in valid_refs:
-                    item.source = valid_refs[item.source_ref]
-                    cand_match = candidate_by_ref.get(item.source_ref)
-                    if cand_match is not None:
-                        bc_servings: float | None = None
-                        for candidate_key in (
-                            cand_match.source_ref,
-                            normalize_upc(cand_match.source_ref),
-                            cand_match.upc,
-                            normalize_upc(cand_match.upc),
-                        ):
-                            if candidate_key and candidate_key in barcode_servings_map:
-                                bc_servings = barcode_servings_map[candidate_key]
-                                break
-                        mult = _resolve_grounded_serving_multiplier(
-                            item,
-                            cand_match,
-                            barcode_servings=bc_servings,
-                            has_user_text=has_user_text,
-                        )
-                        effective_grams_per_unit = item.grams_per_unit
-                        if effective_grams_per_unit is None:
-                            effective_grams_per_unit = _infer_unit_grams_for_weight_only_serving(
-                                item,
-                                cand_match,
-                                resolved_mult=mult,
-                                grounded_candidates=grounded_candidates,
-                            )
-                        item.nutrients = _scale_candidate_nutrients(
-                            cand_match,
-                            serving_multiplier=mult,
-                            grams_per_unit=effective_grams_per_unit,
-                        )
-                else:
-                    item.source = "ollama_estimate"
-                    item.source_ref = None
-
-                n = item.nutrients
-                n.net_carbs_g = round(max(0.0, n.carbs_g - n.fiber_g), 1)
-                alcoholic = is_likely_alcoholic(item.name, item.restaurant)
-                macro_kcal = 4.0 * n.protein_g + 4.0 * n.carbs_g + 9.0 * n.fat_g
-                if (
-                    n.calories > 15.0
-                    and n.protein_g == 0
-                    and n.carbs_g == 0
-                    and n.fat_g == 0
-                    and not alcoholic
-                ):
-                    n.calories = 0.0
-                elif n.calories == 0 and (n.protein_g + n.carbs_g + n.fat_g) >= 2.0:
-                    n.calories = float(round(macro_kcal))
-                elif not alcoholic and macro_kcal >= 20.0:
-                    net_macro_kcal = 4.0 * n.protein_g + 4.0 * n.net_carbs_g + 9.0 * n.fat_g
-                    fiber_adj_kcal = (
-                        4.0 * n.protein_g
-                        + 4.0 * n.net_carbs_g
-                        + 2.0 * n.fiber_g
-                        + 9.0 * n.fat_g
-                    )
-                    if item.source == "ollama_estimate":
-                        if (
-                            n.calories > macro_kcal * 1.10 + 20.0
-                            or n.calories < net_macro_kcal * 0.92 - 15.0
-                        ):
-                            n.calories = float(
-                                round(fiber_adj_kcal if n.fiber_g >= 5.0 else macro_kcal)
-                            )
-                    else:
-                        min_expected = min(macro_kcal, net_macro_kcal)
-                        max_expected = macro_kcal
-                        if (
-                            n.calories > max_expected * 1.18 + 35.0
-                            or n.calories < min_expected * 0.82 - 35.0
-                        ):
-                            n.calories = float(round(macro_kcal))
-                # Guard against 10x sodium hallucinations (e.g. 780 mg emitted as 7800 mg).
-                if (
-                    n.sodium_mg > 4000.0
-                    and not _CONCENTRATED_SODIUM_RE.search(item.name)
-                    and (n.calories < 1200.0 or n.sodium_mg > max(4000.0, n.calories * 6.0))
-                ):
-                    scaled_na = round(n.sodium_mg / 10.0, 1)
-                    if 50.0 <= scaled_na <= 3500.0:
-                        n.sodium_mg = scaled_na
-                # Guard against hallucinated sodium on beer/wine/spirits (e.g. 450 mg pint).
-                if (
-                    alcoholic
-                    and item.source == "ollama_estimate"
-                    and n.sodium_mg > 100.0
-                    and not _SALTY_COCKTAIL_RE.search(item.name)
-                ):
-                    n.sodium_mg = 20.0
-                cleaned_items.append(item)
-            parsed.items = cleaned_items
-            # Guard against LLM misreading 3-decimal serving sizes (e.g. '499.792 g' -> 499792 mL).
-            if parsed.extracted_water_ml is not None and parsed.extracted_water_ml > 5000.0:
-                scaled = parsed.extracted_water_ml / 1000.0
-                if 50.0 <= scaled <= 5000.0:
-                    parsed.extracted_water_ml = round(scaled, 1)
-                else:
-                    parsed.extracted_water_ml = 4000.0
-            return parsed
         finally:
             if owns:
                 http.close()
