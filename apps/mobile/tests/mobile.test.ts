@@ -6,6 +6,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { parseMobileAuthCallbackUrl } from "../src/auth/authCallback.js";
 import {
+  isBackendFailureCancellationReason,
   resolveMobileGoogleWebClientId,
   runGoogleSignInWithFallback,
 } from "../src/auth/nativeGoogleSignIn.js";
@@ -264,7 +265,7 @@ describe("Mobile Payload & Media Helpers", () => {
       platform: "android",
       webClientId: "12345.apps.googleusercontent.com",
       nativeAvailable: true,
-      nativeSignIn: async () => ({ cancelled: true }),
+      nativeSignIn: async () => ({ cancelled: true, reason: "activity is cancelled by the user." }),
       completeWithIdToken: async () => {},
       browserSignIn: async () => {
         browserCalled = true;
@@ -273,6 +274,37 @@ describe("Mobile Payload & Media Helpers", () => {
     });
     expect(cancelOutcome).toEqual({ ok: false, cancelled: true, method: "native" });
     expect(browserCalled).toBe(false);
+
+    // 2b. Backend Play Services failures disguised as cancellation DO fall back cleanly
+    expect(isBackendFailureCancellationReason(undefined)).toBe(false);
+    expect(isBackendFailureCancellationReason("")).toBe(false);
+    expect(isBackendFailureCancellationReason("activity is cancelled by the user.")).toBe(false);
+    expect(isBackendFailureCancellationReason("User canceled the sign-in flow.")).toBe(false);
+    expect(isBackendFailureCancellationReason("[16] Account reauth failed.")).toBe(true);
+    expect(
+      isBackendFailureCancellationReason("[8] Unknown error [status=UNREGISTERED_ON_API_CONSOLE]."),
+    ).toBe(true);
+    expect(isBackendFailureCancellationReason("10: Developer error")).toBe(true);
+
+    let backendFallbackSeen = false;
+    browserCalled = false;
+    const backendCancelOutcome = await runGoogleSignInWithFallback({
+      platform: "android",
+      webClientId: "12345.apps.googleusercontent.com",
+      nativeAvailable: true,
+      nativeSignIn: async () => ({ cancelled: true, reason: "[16] Account reauth failed." }),
+      completeWithIdToken: async () => {},
+      browserSignIn: async () => {
+        browserCalled = true;
+        return true;
+      },
+      onNativeFallback: () => {
+        backendFallbackSeen = true;
+      },
+    });
+    expect(backendFallbackSeen).toBe(true);
+    expect(browserCalled).toBe(true);
+    expect(backendCancelOutcome).toEqual({ ok: true, cancelled: false, method: "browser" });
 
     // 3. Native error (e.g. missing SHA-1 / Play Services) falls back cleanly to browser bridge
     let fallbackSeen = false;

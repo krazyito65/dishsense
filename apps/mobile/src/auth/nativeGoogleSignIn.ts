@@ -1,5 +1,41 @@
 import type { NativeGoogleSignInResult } from "../../modules/google-credential-auth/index.js";
 
+const USER_CANCEL_PHRASES = [
+  "cancelled by the user",
+  "canceled by the user",
+  "user cancel",
+  "dismissed",
+  "aborted by user",
+];
+
+const BACKEND_ERROR_MARKERS = [
+  "[16]",
+  "16:",
+  "[10]",
+  "10:",
+  "[8]",
+  "8:",
+  "reauth",
+  "unregistered",
+  "api_console",
+  "developer",
+  "caller",
+  "configuration",
+  "failed",
+  "error",
+];
+
+export function isBackendFailureCancellationReason(reason?: string | null): boolean {
+  const normalized = (reason ?? "").trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  if (USER_CANCEL_PHRASES.some((phrase) => normalized.includes(phrase))) {
+    return false;
+  }
+  return BACKEND_ERROR_MARKERS.some((marker) => normalized.includes(marker));
+}
+
 export function resolveMobileGoogleWebClientId(rawValue?: string): string | null {
   const trimmed = (rawValue ?? "").trim();
   if (!trimmed || /^your_/i.test(trimmed)) {
@@ -37,9 +73,14 @@ export async function runGoogleSignInWithFallback(
 
     if (nativeResult) {
       if (nativeResult.cancelled) {
-        return { ok: false, cancelled: true, method: "native" };
-      }
-      if (nativeResult.idToken) {
+        if (isBackendFailureCancellationReason(nativeResult.reason)) {
+          deps.onNativeFallback?.(
+            new Error(nativeResult.reason ?? "Native Google Sign-In backend failure"),
+          );
+        } else {
+          return { ok: false, cancelled: true, method: "native" };
+        }
+      } else if (nativeResult.idToken) {
         await deps.completeWithIdToken(nativeResult.idToken);
         return { ok: true, cancelled: false, method: "native" };
       }

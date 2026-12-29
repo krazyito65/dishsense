@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule } from "expo";
 
 export type NativeGoogleSignInResult =
-  | { cancelled: true }
+  | { cancelled: true; reason?: string | null }
   | {
       cancelled: false;
       idToken: string;

@@ -1,5 +1,6 @@
 package org.dishsense.googlecredentialauth
 
+import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -18,6 +19,38 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class GoogleCredentialAuthModule : Module() {
+  private fun isLikelyBackendFailure(message: String?): Boolean {
+    val normalized = message?.trim()?.lowercase() ?: return false
+    if (normalized.isEmpty()) return false
+    val userCancelPhrases = listOf(
+      "cancelled by the user",
+      "canceled by the user",
+      "user cancel",
+      "dismissed",
+      "aborted by user",
+    )
+    if (userCancelPhrases.any { normalized.contains(it) }) {
+      return false
+    }
+    val backendErrorMarkers = listOf(
+      "[16]",
+      "16:",
+      "[10]",
+      "10:",
+      "[8]",
+      "8:",
+      "reauth",
+      "unregistered",
+      "api_console",
+      "developer",
+      "caller",
+      "configuration",
+      "failed",
+      "error",
+    )
+    return backendErrorMarkers.any { normalized.contains(it) }
+  }
+
   override fun definition() = ModuleDefinition {
     Name("GoogleCredentialAuth")
 
@@ -53,15 +86,25 @@ class GoogleCredentialAuthModule : Module() {
             context = activity,
           )
         }
-      } catch (_: GetCredentialCancellationException) {
-        return@Coroutine mapOf("cancelled" to true)
+      } catch (e: GetCredentialCancellationException) {
+        Log.w("GoogleCredentialAuth", "GetCredentialCancellationException: ${e.message}", e)
+        if (isLikelyBackendFailure(e.message)) {
+          throw CodedException(
+            "ERR_CREDENTIAL_BACKEND_CANCEL",
+            e.message ?: "Google Sign-In failed inside Google Play Services.",
+            e,
+          )
+        }
+        return@Coroutine mapOf("cancelled" to true, "reason" to (e.message ?: ""))
       } catch (e: NoCredentialException) {
+        Log.w("GoogleCredentialAuth", "NoCredentialException: ${e.message}", e)
         throw CodedException(
           "ERR_NO_CREDENTIAL",
           e.message ?: "No Google credential available.",
           e,
         )
       } catch (e: GetCredentialException) {
+        Log.w("GoogleCredentialAuth", "GetCredentialException: ${e.message}", e)
         throw CodedException(
           "ERR_CREDENTIAL_FAILED",
           e.message ?: "Google Sign-In failed.",
