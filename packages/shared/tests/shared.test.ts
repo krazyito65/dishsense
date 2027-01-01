@@ -15,6 +15,9 @@ import {
   buildDecadeYearGrid,
   buildDoctorReportModel,
   buildCompletedCustomFoodEntry,
+  buildCompletedPastFoodEntry,
+  derivePastFoods,
+  normalizePastFoodKey,
   CLINICAL_REPORT_DISCLAIMER_TEXT,
   collectDaysWithData,
   collectMonthsWithData,
@@ -1171,5 +1174,130 @@ describe("AI Backend Config, Gemini Pricing & Sources", () => {
       payload: { model: "gemini-helium" },
     });
     expect(audit.actor).toBe("cloud_gemini");
+  });
+
+  it("derives deduplicated past foods excluding saved foods and restores them when unsaved", () => {
+    const savedById = {
+      id: "cf-1",
+      name: "Greek Yogurt Bowl",
+      brand: "Homemade",
+      servingDescription: "1 bowl",
+      nutrients: { ...emptyNutrientProfile(), calories: 300, protein_g: 25 },
+      createdAtUtc: "2026-12-20T12:00:00.000Z",
+      updatedAtUtc: "2026-12-20T12:00:00.000Z",
+    };
+    const savedByName = {
+      id: "cf-2",
+      name: "Queso Burrito",
+      brand: "Casa Del Bro",
+      servingDescription: "1 burrito",
+      nutrients: { ...emptyNutrientProfile(), calories: 1200, protein_g: 68 },
+      createdAtUtc: "2026-12-20T12:00:00.000Z",
+      updatedAtUtc: "2026-12-20T12:00:00.000Z",
+    };
+
+    const older = makeEntry({
+      id: "e-old",
+      loggedAtUtc: "2026-12-28T18:00:00.000Z",
+      status: "completed",
+      rawInput: { text: "Elote", restaurant: "Casa Del Bro", barcodes: [], photoPaths: [] },
+      items: [
+        {
+          id: "i-old-elote",
+          name: "Elote",
+          restaurant: "Casa Del Bro",
+          portionDescription: "1 cup",
+          source: "gemini_estimate",
+          confidence: 0.8,
+          nutrients: { ...emptyNutrientProfile(), calories: 350, protein_g: 8, sodium_mg: 620 },
+        },
+        {
+          id: "i-old-burrito",
+          name: "queso burrito",
+          restaurant: "casa del bro",
+          portionDescription: "1 burrito",
+          source: "gemini_estimate",
+          confidence: 0.85,
+          nutrients: { ...emptyNutrientProfile(), calories: 1250, protein_g: 69 },
+        },
+      ],
+    });
+    const newer = makeEntry({
+      id: "e-new",
+      loggedAtUtc: "2026-12-30T23:00:00.000Z",
+      status: "completed",
+      rawInput: { text: "Elote & Yogurt", barcodes: [], photoPaths: [] },
+      items: [
+        {
+          id: "i-new-elote",
+          name: "Elote",
+          restaurant: "Casa Del Bro",
+          portionDescription: "1 cup",
+          source: "manual",
+          confidence: 1,
+          nutrients: { ...emptyNutrientProfile(), calories: 390, protein_g: 10, sodium_mg: 680 },
+        },
+        {
+          id: "i-yogurt",
+          name: "Renamed Yogurt Entry",
+          portionDescription: "1 bowl",
+          source: "custom",
+          sourceRef: "cf-1",
+          confidence: 1,
+          nutrients: { ...emptyNutrientProfile(), calories: 300, protein_g: 25 },
+        },
+      ],
+    });
+    const queued = makeEntry({
+      id: "e-q",
+      loggedAtUtc: "2026-12-31T01:00:00.000Z",
+      status: "queued",
+      items: [
+        {
+          id: "i-q",
+          name: "Pending Dish",
+          portionDescription: "1 plate",
+          source: "gemini_estimate",
+          confidence: 0.5,
+          nutrients: emptyNutrientProfile(),
+        },
+      ],
+    });
+
+    expect(normalizePastFoodKey("  Queso   Burrito ", "Casa Del Bro")).toBe(
+      "queso burrito||casa del bro||",
+    );
+
+    // Saved foods (matched by sourceRef id OR normalized name+brand) are excluded
+    const pastWithSaved = derivePastFoods([older, newer, queued], [savedById, savedByName]);
+    expect(pastWithSaved).toHaveLength(1);
+    expect(pastWithSaved[0]?.name).toBe("Elote");
+    expect(pastWithSaved[0]?.timesLogged).toBe(2);
+    expect(pastWithSaved[0]?.nutrients.calories).toBe(390);
+    expect(pastWithSaved[0]?.source).toBe("manual");
+    expect(pastWithSaved[0]?.lastLoggedAtUtc).toBe("2026-12-30T23:00:00.000Z");
+
+    // Removing saved foods automatically restores them in Past Foods
+    const pastWithoutSaved = derivePastFoods([older, newer, queued], []);
+    expect(pastWithoutSaved.map((p) => p.name)).toEqual([
+      "Elote",
+      "Renamed Yogurt Entry",
+      "queso burrito",
+    ]);
+
+    const logged = buildCompletedPastFoodEntry({
+      id: "pf-entry-1",
+      itemId: "pf-item-1",
+      pastFood: pastWithSaved[0]!,
+      mealSlot: "dinner",
+      servings: 1.5,
+      nowUtc: "2026-12-31T18:00:00.000Z",
+    });
+    const parsed = FoodEntrySchema.parse(logged);
+    expect(parsed.status).toBe("completed");
+    expect(parsed.forceProcess).toBe(false);
+    expect(parsed.totals.calories).toBe(585);
+    expect(parsed.totals.protein_g).toBe(15);
+    expect(parsed.items[0]?.portionDescription).toBe("1.5 × 1 cup");
   });
 });

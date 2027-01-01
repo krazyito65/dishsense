@@ -1,6 +1,7 @@
 import {
   assertUtcIso,
   buildCompletedCustomFoodEntry,
+  buildCompletedPastFoodEntry,
   computeAuditTimestamps,
   emptyNutrientProfile,
   getViewerTimeZone,
@@ -14,6 +15,7 @@ import {
   type CustomFood,
   type FoodEntry,
   type MealSlot,
+  type PastFoodCandidate,
   type UserProfile,
   type WaterLog,
   type WorkerStatus,
@@ -435,6 +437,73 @@ export async function deleteMobileCustomFood(customFoodId: string): Promise<void
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Sign in required.");
   await deleteDoc(doc(db, "users", uid, "customFoods", customFoodId));
+}
+
+export async function saveMobileCustomFood(
+  input: Omit<CustomFood, "id" | "createdAtUtc" | "updatedAtUtc">,
+): Promise<CustomFood> {
+  const nowUtc = nowUtcIso();
+  const id = Crypto.randomUUID();
+  const saved: CustomFood = stripUndefined({
+    id,
+    name: input.name.trim(),
+    brand: input.brand?.trim() || undefined,
+    servingDescription: input.servingDescription.trim() || "1 serving",
+    servingGrams:
+      input.servingGrams && input.servingGrams > 0 ? input.servingGrams : undefined,
+    barcode: input.barcode?.trim() || undefined,
+    nutrients: { ...input.nutrients },
+    note: input.note?.trim() || undefined,
+    createdAtUtc: nowUtc,
+    updatedAtUtc: nowUtc,
+  });
+
+  if (isMobileFirebaseConfigured()) {
+    const { auth, db } = getMobileFirebaseServices();
+    const uid = auth.currentUser?.uid;
+    if (!uid) throw new Error("Sign in required.");
+    await setDoc(doc(db, "users", uid, "customFoods", id), saved);
+    await recordMobileAuditLog({
+      eventType: "custom_food_saved",
+      summary: `Saved custom food: ${saved.name}`,
+      payload: { customFoodId: saved.id, name: saved.name, calories: saved.nutrients.calories },
+    });
+  }
+  return saved;
+}
+
+export async function logMobilePastFoodEntry(params: {
+  pastFood: PastFoodCandidate;
+  mealSlot: MealSlot;
+  servings: number;
+  loggedAtUtc?: string;
+}): Promise<FoodEntry> {
+  const entry = buildCompletedPastFoodEntry({
+    id: Crypto.randomUUID(),
+    itemId: Crypto.randomUUID(),
+    pastFood: params.pastFood,
+    mealSlot: params.mealSlot,
+    servings: params.servings,
+    loggedAtUtc: params.loggedAtUtc ? assertUtcIso(params.loggedAtUtc, "loggedAtUtc") : undefined,
+  });
+  if (isMobileFirebaseConfigured()) {
+    const { auth, db } = getMobileFirebaseServices();
+    const uid = auth.currentUser?.uid;
+    if (!uid) throw new Error("Sign in required.");
+    await setDoc(doc(db, "users", uid, "entries", entry.id), entry);
+    await recordMobileAuditLog({
+      eventType: "meal_created",
+      entryId: entry.id,
+      summary: `Quick-logged ${params.servings}× ${params.pastFood.name} from Past Foods (${params.mealSlot})`,
+      payload: {
+        mealSlot: params.mealSlot,
+        pastFoodKey: params.pastFood.key,
+        servings: params.servings,
+        calories: entry.totals.calories,
+      },
+    });
+  }
+  return entry;
 }
 
 export async function submitMobileClarification(

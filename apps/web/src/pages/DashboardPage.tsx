@@ -800,6 +800,7 @@ export function DashboardPage({
         canForceProcess={isAdmin}
         isCloudMode={isCloudMode}
         customFoods={customFoods}
+        entries={entries}
         selectedDay={selectedDay}
         todayKey={todayKey}
         viewerTimeZone={viewerTimeZone}

@@ -1,6 +1,7 @@
 import {
   assertUtcIso,
   buildCompletedCustomFoodEntry,
+  buildCompletedPastFoodEntry,
   computeAuditTimestamps,
   CURRENT_DISCLAIMER_VERSION,
   DEFAULT_AI_BACKEND_CONFIG,
@@ -31,6 +32,7 @@ import {
   type GeminiThinkingLevel,
   type GoalHistoryEntry,
   type MealSlot,
+  type PastFoodCandidate,
   type PreApprovedInvite,
   type ShareLink,
   type UserProfile,
@@ -1851,6 +1853,57 @@ export async function logCustomFoodEntry(params: {
     payload: {
       mealSlot: params.mealSlot,
       customFoodId: params.food.id,
+      servings: params.servings,
+      calories: entry.totals.calories,
+    },
+  });
+  return entry;
+}
+
+export async function logPastFoodEntry(params: {
+  pastFood: PastFoodCandidate;
+  mealSlot: MealSlot;
+  servings: number;
+  loggedAtUtc?: string;
+}): Promise<FoodEntry> {
+  const entry = buildCompletedPastFoodEntry({
+    id: crypto.randomUUID(),
+    itemId: crypto.randomUUID(),
+    pastFood: params.pastFood,
+    mealSlot: params.mealSlot,
+    servings: params.servings,
+    loggedAtUtc: params.loggedAtUtc ? assertUtcIso(params.loggedAtUtc, "loggedAtUtc") : undefined,
+  });
+
+  if (!isFirebaseConfigured()) {
+    const store = loadDemoStore();
+    store.entries.unshift(entry);
+    saveDemoStore(store);
+    await recordAuditLog({
+      eventType: "meal_created",
+      entryId: entry.id,
+      summary: `Quick-logged ${params.servings}× ${params.pastFood.name} from Past Foods (${params.mealSlot})`,
+      payload: {
+        mealSlot: params.mealSlot,
+        pastFoodKey: params.pastFood.key,
+        servings: params.servings,
+        calories: entry.totals.calories,
+      },
+    });
+    return entry;
+  }
+
+  const { auth, db } = getFirebaseServices();
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Sign in required.");
+  await setDoc(doc(db, "users", uid, "entries", entry.id), entry);
+  await recordAuditLog({
+    eventType: "meal_created",
+    entryId: entry.id,
+    summary: `Quick-logged ${params.servings}× ${params.pastFood.name} from Past Foods (${params.mealSlot})`,
+    payload: {
+      mealSlot: params.mealSlot,
+      pastFoodKey: params.pastFood.key,
       servings: params.servings,
       calories: entry.totals.calories,
     },

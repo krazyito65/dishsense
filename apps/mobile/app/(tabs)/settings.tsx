@@ -154,7 +154,8 @@ export default function SettingsScreen() {
         <Text style={[styles.heading, { color: colors.textPrimary }]}>My Saved Foods</Text>
         {customFoods.length === 0 ? (
           <Text style={[styles.rowSub, { color: colors.textMuted }]}>
-            No saved foods yet. Save any edited meal from the web app to reuse it instantly here.
+            No saved foods yet. Tap Save on any item in Past Foods under Log Meal (or save an
+            edited meal on the web app) to reuse it instantly here.
           </Text>
         ) : (
           customFoods.map((food) => (

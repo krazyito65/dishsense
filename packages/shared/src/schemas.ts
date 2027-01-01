@@ -119,6 +119,148 @@ export function scaleNutrientProfile(
   };
 }
 
+export interface PastFoodCandidate {
+  key: string;
+  name: string;
+  restaurant?: string;
+  portionDescription: string;
+  source: FoodItem["source"];
+  sourceRef?: string;
+  confidence: number;
+  nutrients: NutrientProfile;
+  lastLoggedAtUtc: string;
+  timesLogged: number;
+}
+
+export function normalizePastFoodKey(
+  name: string,
+  restaurant?: string,
+  portionDescription?: string,
+): string {
+  const norm = (value?: string) => (value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  return [norm(name), norm(restaurant), norm(portionDescription)].join("||");
+}
+
+/**
+ * Derive deduplicated past food items from completed meal entries, excluding
+ * any food that currently exists in `customFoods` (My Saved Foods). When a food
+ * is removed from `customFoods`, it automatically reappears here.
+ */
+export function derivePastFoods(
+  entries: readonly FoodEntry[],
+  customFoods: readonly CustomFood[] = [],
+  limit = 50,
+): PastFoodCandidate[] {
+  const customFoodIds = new Set(customFoods.map((f) => f.id));
+  const savedNameBrandKeys = new Set(
+    customFoods.map((f) => normalizePastFoodKey(f.name, f.brand)),
+  );
+
+  const completed = entries
+    .filter((e) => e.status === "completed" && e.items.length > 0)
+    .slice()
+    .sort((a, b) => {
+      const cmp = b.loggedAtUtc.localeCompare(a.loggedAtUtc);
+      if (cmp !== 0) return cmp;
+      return (b.processedAtUtc ?? b.createdAtUtc).localeCompare(
+        a.processedAtUtc ?? a.createdAtUtc,
+      );
+    });
+
+  const byKey = new Map<string, PastFoodCandidate>();
+  for (const entry of completed) {
+    for (const item of entry.items) {
+      const cleanName = item.name.trim();
+      if (!cleanName) continue;
+      const restaurant = item.restaurant?.trim() || entry.rawInput.restaurant?.trim() || undefined;
+      if (
+        (item.source === "custom" && item.sourceRef && customFoodIds.has(item.sourceRef)) ||
+        savedNameBrandKeys.has(normalizePastFoodKey(cleanName, restaurant))
+      ) {
+        continue;
+      }
+
+      const key = normalizePastFoodKey(cleanName, restaurant, item.portionDescription);
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.timesLogged += 1;
+        continue;
+      }
+      byKey.set(
+        key,
+        stripUndefined({
+          key,
+          name: cleanName,
+          restaurant,
+          portionDescription: item.portionDescription,
+          source: item.source,
+          sourceRef: item.sourceRef,
+          confidence: item.confidence,
+          nutrients: { ...item.nutrients },
+          lastLoggedAtUtc: entry.loggedAtUtc,
+          timesLogged: 1,
+        }),
+      );
+    }
+  }
+
+  return Array.from(byKey.values())
+    .sort((a, b) => b.lastLoggedAtUtc.localeCompare(a.lastLoggedAtUtc))
+    .slice(0, limit);
+}
+
+export function buildCompletedPastFoodEntry(params: {
+  id: string;
+  itemId: string;
+  pastFood: PastFoodCandidate;
+  mealSlot: MealSlot;
+  servings?: number;
+  loggedAtUtc?: string;
+  nowUtc?: string;
+}): FoodEntry {
+  const servings =
+    params.servings !== undefined && Number.isFinite(params.servings) && params.servings > 0
+      ? Math.round(params.servings * 100) / 100
+      : 1;
+  const ts = params.nowUtc ?? nowUtcIso();
+  const loggedAt = params.loggedAtUtc ?? ts;
+  const nutrients = scaleNutrientProfile(params.pastFood.nutrients, servings);
+  const portionDescription =
+    servings === 1
+      ? params.pastFood.portionDescription
+      : `${servings} × ${params.pastFood.portionDescription}`;
+  return stripUndefined({
+    id: params.id,
+    loggedAtUtc: loggedAt,
+    createdAtUtc: ts,
+    processedAtUtc: ts,
+    mealSlot: params.mealSlot,
+    status: "completed",
+    forceProcess: false,
+    rawInput: {
+      text: params.pastFood.name,
+      restaurant: params.pastFood.restaurant,
+      barcodes: [],
+      photoPaths: [],
+    },
+    clarifications: [],
+    items: [
+      {
+        id: params.itemId,
+        name: params.pastFood.name,
+        restaurant: params.pastFood.restaurant,
+        portionDescription,
+        source: params.pastFood.source,
+        sourceRef: params.pastFood.sourceRef,
+        confidence: params.pastFood.confidence,
+        nutrients,
+      },
+    ],
+    totals: nutrients,
+    userEdited: false,
+  });
+}
+
 export function buildCompletedCustomFoodEntry(params: {
   id: string;
   itemId: string;

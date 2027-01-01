@@ -1,10 +1,12 @@
 import {
+  derivePastFoods,
   MAX_DISHES_PER_ENTRY,
   MAX_PHOTOS_PER_ENTRY,
   normalizeMealDishes,
   type BarcodeAttachment,
   type CustomFood,
   type MealSlot,
+  type PastFoodCandidate,
 } from "@dishsense/shared";
 import { AudioModule, RecordingPresets, useAudioRecorder } from "expo-audio";
 import { CameraView, useCameraPermissions } from "expo-camera";
@@ -13,7 +15,7 @@ import {
   ExpoSpeechRecognitionModule,
   useSpeechRecognitionEvent,
 } from "expo-speech-recognition";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Image,
   Modal,
@@ -34,6 +36,8 @@ import {
 import {
   deleteMobileCustomFood,
   logMobileCustomFoodEntry,
+  logMobilePastFoodEntry,
+  saveMobileCustomFood,
   submitMobileMealEntry,
 } from "../../src/lib/mobileClient";
 import { useMobileSession } from "../../src/lib/mobileSessionContext";
@@ -41,9 +45,32 @@ import { useMobileTheme } from "../../src/lib/mobileThemeContext";
 
 export default function LogMealScreen() {
   const { colors } = useMobileTheme();
-  const { isAdmin: canForceProcess, customFoods, refresh } = useMobileSession();
+  const { isAdmin: canForceProcess, entries, customFoods, refresh } = useMobileSession();
+  const [savedFoodsOpen, setSavedFoodsOpen] = useState(false);
+  const [pastFoodsOpen, setPastFoodsOpen] = useState(false);
+  const [savedSearch, setSavedSearch] = useState("");
+  const [pastSearch, setPastSearch] = useState("");
   const [savedServings, setSavedServings] = useState<Record<string, number>>({});
+  const [pastServings, setPastServings] = useState<Record<string, number>>({});
   const [confirmDeleteFoodId, setConfirmDeleteFoodId] = useState<string | null>(null);
+
+  const pastFoods = useMemo(() => derivePastFoods(entries, customFoods), [entries, customFoods]);
+
+  const filteredSavedFoods = savedSearch.trim()
+    ? customFoods.filter((f) =>
+        `${f.name} ${f.brand ?? ""} ${f.servingDescription}`
+          .toLowerCase()
+          .includes(savedSearch.trim().toLowerCase()),
+      )
+    : customFoods;
+
+  const filteredPastFoods = pastSearch.trim()
+    ? pastFoods.filter((f) =>
+        `${f.name} ${f.restaurant ?? ""} ${f.portionDescription}`
+          .toLowerCase()
+          .includes(pastSearch.trim().toLowerCase()),
+      )
+    : pastFoods;
   const [dishes, setDishes] = useState<string[]>([""]);
   const [activeDishIndex, setActiveDishIndex] = useState(0);
   const [restaurant, setRestaurant] = useState("");
@@ -220,6 +247,14 @@ export default function LogMealScreen() {
     });
   };
 
+  const adjustPastServings = (key: string, delta: number) => {
+    setPastServings((prev) => {
+      const current = prev[key] ?? 1;
+      const next = Math.min(10, Math.max(0.5, Math.round((current + delta) * 2) / 2));
+      return { ...prev, [key]: next };
+    });
+  };
+
   const handleQuickLogSavedFood = async (food: CustomFood) => {
     const servings = savedServings[food.id] ?? 1;
     setSubmitting(true);
@@ -230,6 +265,40 @@ export default function LogMealScreen() {
       setFeedback(`Logged ${servings}× ${food.name} to ${mealSlot}.`);
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Could not log saved food.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleQuickLogPastFood = async (pastFood: PastFoodCandidate) => {
+    const servings = pastServings[pastFood.key] ?? 1;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await logMobilePastFoodEntry({ pastFood, mealSlot, servings });
+      await refresh();
+      setFeedback(`Logged ${servings}× ${pastFood.name} to ${mealSlot}.`);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Could not log past food.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSavePastFood = async (pastFood: PastFoodCandidate) => {
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      await saveMobileCustomFood({
+        name: pastFood.name,
+        brand: pastFood.restaurant,
+        servingDescription: pastFood.portionDescription,
+        nutrients: pastFood.nutrients,
+      });
+      await refresh();
+      setFeedback(`Saved "${pastFood.name}" to My Saved Foods.`);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Could not save food.");
     } finally {
       setSubmitting(false);
     }
@@ -360,113 +429,268 @@ export default function LogMealScreen() {
               { backgroundColor: colors.tealSoft, borderColor: colors.border },
             ]}
           >
-            <View style={styles.savedHeader}>
+            <Pressable
+              onPress={() => setSavedFoodsOpen((prev) => !prev)}
+              style={styles.savedHeader}
+            >
               <Text style={[styles.savedTitle, { color: colors.tealText }]}>
-                My Saved Foods
+                My Saved Foods ({customFoods.length})
               </Text>
               <Text style={[styles.savedHint, { color: colors.textMuted }]}>
-                Instant log
+                Instant · No AI {savedFoodsOpen ? "▴" : "▾"}
               </Text>
-            </View>
-            {customFoods.map((food) => {
-              const servings = savedServings[food.id] ?? 1;
-              const cal = Math.round(food.nutrients.calories * servings);
-              const protein = Math.round(food.nutrients.protein_g * servings * 10) / 10;
-              const carbs = Math.round(food.nutrients.carbs_g * servings * 10) / 10;
-              const sodium = Math.round(food.nutrients.sodium_mg * servings);
-              return (
-                <View
-                  key={food.id}
-                  style={[
-                    styles.savedItem,
-                    { backgroundColor: colors.surface, borderColor: colors.border },
-                  ]}
-                >
-                  <Text style={[styles.savedItemName, { color: colors.textPrimary }]}>
-                    {food.name}
-                  </Text>
+            </Pressable>
+            {savedFoodsOpen && (
+              <>
+                {customFoods.length > 4 && (
+                  <TextInput
+                    value={savedSearch}
+                    onChangeText={setSavedSearch}
+                    placeholder="Filter saved foods..."
+                    placeholderTextColor={colors.textMuted}
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.border,
+                        color: colors.textPrimary,
+                        paddingVertical: 8,
+                        fontSize: 13,
+                      },
+                    ]}
+                  />
+                )}
+                {filteredSavedFoods.length === 0 ? (
                   <Text style={[styles.savedItemSub, { color: colors.textMuted }]}>
-                    {food.brand ? `${food.brand} · ` : ""}
-                    {food.servingDescription}
+                    No saved foods match &ldquo;{savedSearch}&rdquo;.
                   </Text>
-                  <Text style={[styles.savedItemMacros, { color: colors.textSecondary }]}>
-                    {cal} calories · {protein}g protein · {carbs}g carbs · {sodium.toLocaleString()} mg sodium
-                  </Text>
-                  <View style={styles.savedActionsRow}>
-                    <View
-                      style={[
-                        styles.savedStepper,
-                        { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
-                      ]}
-                    >
-                      <Pressable
-                        disabled={submitting || servings <= 0.5}
-                        onPress={() => adjustSavedServings(food.id, -0.5)}
-                        style={styles.savedStepBtn}
+                ) : (
+                  filteredSavedFoods.map((food) => {
+                    const servings = savedServings[food.id] ?? 1;
+                    const cal = Math.round(food.nutrients.calories * servings);
+                    const protein = Math.round(food.nutrients.protein_g * servings * 10) / 10;
+                    const carbs = Math.round(food.nutrients.carbs_g * servings * 10) / 10;
+                    const sodium = Math.round(food.nutrients.sodium_mg * servings);
+                    return (
+                      <View
+                        key={food.id}
+                        style={[
+                          styles.savedItem,
+                          { backgroundColor: colors.surface, borderColor: colors.border },
+                        ]}
                       >
-                        <Text style={[styles.stepBtnText, { color: colors.textPrimary }]}>−</Text>
-                      </Pressable>
-                      <Text style={[styles.savedServingsText, { color: colors.textPrimary }]}>
-                        {servings}×
-                      </Text>
-                      <Pressable
-                        disabled={submitting || servings >= 10}
-                        onPress={() => adjustSavedServings(food.id, 0.5)}
-                        style={styles.savedStepBtn}
-                      >
-                        <Text style={[styles.stepBtnText, { color: colors.textPrimary }]}>+</Text>
-                      </Pressable>
-                    </View>
-                    <View style={styles.savedRightBtns}>
-                      {confirmDeleteFoodId === food.id ? (
-                        <>
-                          <Pressable
-                            disabled={submitting}
-                            onPress={() => void handleDeleteSavedFood(food)}
-                            style={[styles.savedDeleteConfirmBtn, { backgroundColor: colors.rose }]}
-                          >
-                            <Text style={styles.savedLogBtnText}>Delete?</Text>
-                          </Pressable>
-                          <Pressable
-                            onPress={() => setConfirmDeleteFoodId(null)}
+                        <Text style={[styles.savedItemName, { color: colors.textPrimary }]}>
+                          {food.name}
+                        </Text>
+                        <Text style={[styles.savedItemSub, { color: colors.textMuted }]}>
+                          {food.brand ? `${food.brand} · ` : ""}
+                          {food.servingDescription}
+                        </Text>
+                        <Text style={[styles.savedItemMacros, { color: colors.textSecondary }]}>
+                          {cal} calories · {protein}g protein · {carbs}g carbs · {sodium.toLocaleString()} mg sodium
+                        </Text>
+                        <View style={styles.savedActionsRow}>
+                          <View
                             style={[
-                              styles.savedCancelBtn,
-                              { borderColor: colors.border, backgroundColor: colors.surfaceMuted },
+                              styles.savedStepper,
+                              { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
                             ]}
                           >
-                            <Text style={[styles.savedCancelText, { color: colors.textSecondary }]}>
-                              Cancel
+                            <Pressable
+                              disabled={submitting || servings <= 0.5}
+                              onPress={() => adjustSavedServings(food.id, -0.5)}
+                              style={styles.savedStepBtn}
+                            >
+                              <Text style={[styles.stepBtnText, { color: colors.textPrimary }]}>−</Text>
+                            </Pressable>
+                            <Text style={[styles.savedServingsText, { color: colors.textPrimary }]}>
+                              {servings}×
                             </Text>
-                          </Pressable>
-                        </>
-                      ) : (
-                        <>
-                          <Pressable
-                            disabled={submitting}
-                            onPress={() => setConfirmDeleteFoodId(food.id)}
+                            <Pressable
+                              disabled={submitting || servings >= 10}
+                              onPress={() => adjustSavedServings(food.id, 0.5)}
+                              style={styles.savedStepBtn}
+                            >
+                              <Text style={[styles.stepBtnText, { color: colors.textPrimary }]}>+</Text>
+                            </Pressable>
+                          </View>
+                          <View style={styles.savedRightBtns}>
+                            {confirmDeleteFoodId === food.id ? (
+                              <>
+                                <Pressable
+                                  disabled={submitting}
+                                  onPress={() => void handleDeleteSavedFood(food)}
+                                  style={[styles.savedDeleteConfirmBtn, { backgroundColor: colors.rose }]}
+                                >
+                                  <Text style={styles.savedLogBtnText}>Delete?</Text>
+                                </Pressable>
+                                <Pressable
+                                  onPress={() => setConfirmDeleteFoodId(null)}
+                                  style={[
+                                    styles.savedCancelBtn,
+                                    { borderColor: colors.border, backgroundColor: colors.surfaceMuted },
+                                  ]}
+                                >
+                                  <Text style={[styles.savedCancelText, { color: colors.textSecondary }]}>
+                                    Cancel
+                                  </Text>
+                                </Pressable>
+                              </>
+                            ) : (
+                              <>
+                                <Pressable
+                                  disabled={submitting}
+                                  onPress={() => setConfirmDeleteFoodId(food.id)}
+                                  style={[
+                                    styles.savedDeleteBtn,
+                                    { borderColor: colors.roseBorder, backgroundColor: colors.roseSoft },
+                                  ]}
+                                >
+                                  <Text style={[styles.savedDeleteText, { color: colors.roseText }]}>
+                                    Delete
+                                  </Text>
+                                </Pressable>
+                                <Pressable
+                                  disabled={submitting}
+                                  onPress={() => void handleQuickLogSavedFood(food)}
+                                  style={[styles.savedLogBtn, { backgroundColor: colors.teal }]}
+                                >
+                                  <Text style={styles.savedLogBtnText}>Log</Text>
+                                </Pressable>
+                              </>
+                            )}
+                          </View>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </>
+            )}
+          </View>
+        )}
+
+        {pastFoods.length > 0 && (
+          <View
+            style={[
+              styles.savedCard,
+              { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+            ]}
+          >
+            <Pressable
+              onPress={() => setPastFoodsOpen((prev) => !prev)}
+              style={styles.savedHeader}
+            >
+              <Text style={[styles.savedTitle, { color: colors.textPrimary }]}>
+                Past Foods ({pastFoods.length})
+              </Text>
+              <Text style={[styles.savedHint, { color: colors.textMuted }]}>
+                Instant · No AI {pastFoodsOpen ? "▴" : "▾"}
+              </Text>
+            </Pressable>
+            {pastFoodsOpen && (
+              <>
+                {pastFoods.length > 4 && (
+                  <TextInput
+                    value={pastSearch}
+                    onChangeText={setPastSearch}
+                    placeholder="Filter past foods..."
+                    placeholderTextColor={colors.textMuted}
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.border,
+                        color: colors.textPrimary,
+                        paddingVertical: 8,
+                        fontSize: 13,
+                      },
+                    ]}
+                  />
+                )}
+                {filteredPastFoods.length === 0 ? (
+                  <Text style={[styles.savedItemSub, { color: colors.textMuted }]}>
+                    No past foods match &ldquo;{pastSearch}&rdquo;.
+                  </Text>
+                ) : (
+                  filteredPastFoods.map((food) => {
+                    const servings = pastServings[food.key] ?? 1;
+                    const cal = Math.round(food.nutrients.calories * servings);
+                    const protein = Math.round(food.nutrients.protein_g * servings * 10) / 10;
+                    const carbs = Math.round(food.nutrients.carbs_g * servings * 10) / 10;
+                    const sodium = Math.round(food.nutrients.sodium_mg * servings);
+                    return (
+                      <View
+                        key={food.key}
+                        style={[
+                          styles.savedItem,
+                          { backgroundColor: colors.surface, borderColor: colors.border },
+                        ]}
+                      >
+                        <Text style={[styles.savedItemName, { color: colors.textPrimary }]}>
+                          {food.name}
+                        </Text>
+                        <Text style={[styles.savedItemSub, { color: colors.textMuted }]}>
+                          {food.restaurant ? `${food.restaurant} · ` : ""}
+                          {food.portionDescription}
+                          {food.timesLogged > 1 ? ` · Logged ${food.timesLogged}×` : ""}
+                        </Text>
+                        <Text style={[styles.savedItemMacros, { color: colors.textSecondary }]}>
+                          {cal} calories · {protein}g protein · {carbs}g carbs · {sodium.toLocaleString()} mg sodium
+                        </Text>
+                        <View style={styles.savedActionsRow}>
+                          <View
                             style={[
-                              styles.savedDeleteBtn,
-                              { borderColor: colors.roseBorder, backgroundColor: colors.roseSoft },
+                              styles.savedStepper,
+                              { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
                             ]}
                           >
-                            <Text style={[styles.savedDeleteText, { color: colors.roseText }]}>
-                              Delete
+                            <Pressable
+                              disabled={submitting || servings <= 0.5}
+                              onPress={() => adjustPastServings(food.key, -0.5)}
+                              style={styles.savedStepBtn}
+                            >
+                              <Text style={[styles.stepBtnText, { color: colors.textPrimary }]}>−</Text>
+                            </Pressable>
+                            <Text style={[styles.savedServingsText, { color: colors.textPrimary }]}>
+                              {servings}×
                             </Text>
-                          </Pressable>
-                          <Pressable
-                            disabled={submitting}
-                            onPress={() => void handleQuickLogSavedFood(food)}
-                            style={[styles.savedLogBtn, { backgroundColor: colors.teal }]}
-                          >
-                            <Text style={styles.savedLogBtnText}>Log</Text>
-                          </Pressable>
-                        </>
-                      )}
-                    </View>
-                  </View>
-                </View>
-              );
-            })}
+                            <Pressable
+                              disabled={submitting || servings >= 10}
+                              onPress={() => adjustPastServings(food.key, 0.5)}
+                              style={styles.savedStepBtn}
+                            >
+                              <Text style={[styles.stepBtnText, { color: colors.textPrimary }]}>+</Text>
+                            </Pressable>
+                          </View>
+                          <View style={styles.savedRightBtns}>
+                            <Pressable
+                              disabled={submitting}
+                              onPress={() => void handleSavePastFood(food)}
+                              style={[
+                                styles.savedCancelBtn,
+                                { borderColor: colors.border, backgroundColor: colors.tealSoft },
+                              ]}
+                            >
+                              <Text style={[styles.savedCancelText, { color: colors.tealText }]}>
+                                Save
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              disabled={submitting}
+                              onPress={() => void handleQuickLogPastFood(food)}
+                              style={[styles.savedLogBtn, { backgroundColor: colors.teal }]}
+                            >
+                              <Text style={styles.savedLogBtnText}>Log</Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </>
+            )}
           </View>
         )}
 
