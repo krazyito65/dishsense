@@ -450,7 +450,7 @@ export function App() {
   const navItems: Array<{ id: TabKey; label: string; icon: typeof Home }> = [
     { id: "today", label: "Today", icon: Home },
     { id: "analytics", label: "Reports", icon: BarChart3 },
-    { id: "share", label: "Doctor Share", icon: Share2 },
+    { id: "share", label: "Share", icon: Share2 },
     { id: "settings", label: "Settings", icon: Settings },
     ...(isAdmin ? [{ id: "admin" as const, label: "Admin", icon: Shield }] : []),
   ];
@@ -700,7 +700,7 @@ export function App() {
               }`}
             >
               <Icon className="h-4.5 w-4.5" />
-              <span>{label === "Doctor Share" ? "Share" : label}</span>
+              <span>{label}</span>
             </button>
           );
         })}

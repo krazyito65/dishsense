@@ -56,12 +56,13 @@ export function DoctorSharePage({
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-50">
-          Doctor Share
+          Share
         </h1>
         <p className="mt-1 text-sm text-stone-500 dark:text-stone-400">
-          Create private, read-only links for your doctor or dietitian—no account required on their
-          end. Viewers can inspect all tracked nutrition metrics and granular daily or meal-by-meal
-          breakdowns, and you can revoke any link in one click.
+          Create private, read-only links for anyone you choose (such as a doctor, dietitian, or
+          family member)—no account required on their end. Viewers can inspect all tracked
+          nutrition metrics and granular daily or meal-by-meal breakdowns, and you can revoke any
+          link in one click.
         </p>
       </div>
 
@@ -156,7 +157,7 @@ export function DoctorSharePage({
 
         {shareLinks.length === 0 ? (
           <div className="rounded-3xl border border-dashed border-stone-300 bg-white/60 p-10 text-center text-sm text-stone-400 dark:border-stone-800 dark:bg-[#1E1B18]/60">
-            You haven&apos;t created any doctor share links yet.
+            You haven&apos;t created any share links yet.
           </div>
         ) : (
           <div className="grid gap-3">

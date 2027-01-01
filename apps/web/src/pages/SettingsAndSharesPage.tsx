@@ -1223,9 +1223,9 @@ export function SettingsAndSharesPage({
             <h2 className="text-base font-semibold">Delete Account</h2>
           </div>
           <p className="text-xs leading-relaxed text-stone-700 dark:text-stone-300">
-            Permanently removes your account, signs you out, revokes every active Doctor Share
-            Link, and deletes all saved meals, custom foods, water logs, photos, and settings. This
-            cannot be undone.
+            Permanently removes your account, signs you out, revokes every active Share Link, and
+            deletes all saved meals, custom foods, water logs, photos, and settings. This cannot be
+            undone.
           </p>
           <div className="flex flex-wrap items-center gap-2.5">
             <input
